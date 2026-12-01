@@ -81,17 +81,36 @@
     }
     .source-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--cyan); box-shadow: 0 0 0 4px rgba(55, 214, 255, .08), 0 0 12px rgba(55, 214, 255, .35); }
     .source-badge[data-source="unknown"]::before { background: #607188; box-shadow: 0 0 0 4px rgba(96, 113, 136, .09); }
-    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-bottom: 10px; }
-    .card {
-      min-width: 0;
-      padding: 10px 8px 9px;
-      border: 1px solid var(--line);
-      border-radius: 13px;
-      background: linear-gradient(180deg, rgba(18, 36, 59, .75), rgba(8, 20, 34, .75));
-      box-shadow: inset 0 1px rgba(255, 255, 255, .025);
+    .services {
+      margin-bottom: 12px;
+      padding: 9px 5px 5px;
+      border: 1px solid #2e465d;
+      border-radius: 11px;
+      background: #102032;
     }
-    .card b { display: block; overflow: hidden; color: #f6fbff; font-size: 20px; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.045em; text-overflow: ellipsis; }
-    .card span { display: block; margin-top: 6px; overflow: hidden; color: var(--muted); font-size: 9px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+    .services h2 { margin: 0 5px 5px; font-size: 12px; }
+    .service-links { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; }
+    .service-links a {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      min-height: 64px;
+      padding: 4px 2px;
+      border-radius: 8px;
+      color: var(--text);
+      text-align: center;
+      text-decoration: none;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1.15;
+    }
+    .service-links a:hover { background: #193449; }
+    .service-links a:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+    .service-links img { display: block; width: 28px; height: 28px; border-radius: 7px; object-fit: contain; }
+    .service-links img[src$="google-maps.png"] { padding: 2px; background: #f1f8ff; }
+    .footer-links { display: flex; justify-content: space-between; gap: 8px; }
+    [hidden] { display: none !important; }
     .privacy-note {
       margin-bottom: 10px;
       padding: 10px 11px;
@@ -164,32 +183,41 @@
             </details></div>
         </div>
       </div>
-      <div class="source-badge" id="source" title="Текущая вкладка">карта не открыта</div>
+      <div class="source-badge" id="source" title="Текущая вкладка" data-source="unknown">Карта не открыта</div>
     </header>
 
-    <section class="stats" aria-label="Статистика текущей сессии">
-      <div class="card"><b id="currentCount">0</b><span>на экране</span></div>
-      <div class="card"><b id="sessionCount">0</b><span>в сессии</span></div>
-      <div class="card"><b id="snapshotCount">0</b><span>фиксаций</span></div>
-      <div class="card"><b id="detailCount">0</b><span>с деталями</span></div>
-    </section>
-
-    <aside class="privacy-note" aria-label="Обработка данных">
-      <b>Локальная обработка.</b> Расширение читает карточки и URL только на поддерживаемых картах, сохраняет их в браузере и не отправляет разработчику.
-    </aside>
+    <nav class="services" aria-labelledby="servicesTitle">
+      <h2 id="servicesTitle">Открыть сервис</h2>
+      <div class="service-links">
+        <a href="https://yandex.ru/maps/" target="_blank" rel="noopener noreferrer">
+          <img src="icons/yandex-maps.png" alt="" /><span>Яндекс Карты</span>
+        </a>
+        <a href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">
+          <img src="icons/google-maps.png" alt="" /><span>Google Maps</span>
+        </a>
+        <a href="https://2gis.ru/" target="_blank" rel="noopener noreferrer">
+          <img src="icons/2gis.png" alt="" /><span>2ГИС</span>
+        </a>
+        <a href="https://travel.yandex.ru/hotels/" target="_blank" rel="noopener noreferrer">
+          <img src="icons/yandex-travel.png" alt="" /><span>Яндекс<br />Путешествия</span>
+        </a>
+      </div>
+    </nav>
 
     <section class="actions" aria-label="Действия">
-      <button type="button" id="btnShowPanel" class="primary">Открыть панель на карте</button>
+      <button type="button" id="btnShowPanel" class="primary" hidden>Открыть панель на карте</button>
       <button type="button" id="btnEnrichment" class="secondary">Досбор деталей по URL</button>
       <div class="row">
         <button type="button" id="btnExport" class="secondary">Скачать XLSX</button>
         <button type="button" id="btnClear" class="danger">Сбросить сессию</button>
       </div>
-      <button type="button" id="btnInstructions" class="ghost">Как пользоваться</button>
-      <button type="button" id="btnPrivacy" class="ghost">Конфиденциальность и данные</button>
+      <div class="footer-links">
+        <button type="button" id="btnInstructions" class="ghost">Как пользоваться</button>
+        <button type="button" id="btnPrivacy" class="ghost">Конфиденциальность и данные</button>
+      </div>
     </section>
 
-    <div id="status" class="status" role="status" aria-live="polite">Результаты сохраняются локально в браузере.</div>
+    <div id="status" class="status" role="status" aria-live="polite" hidden></div>
   </main>
 
   <script src="xlsx.full.min.js"></script>

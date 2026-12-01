@@ -1,5 +1,4 @@
 const STORAGE_KEY = "maps_export_session_v2";
-const ENRICHMENT_RESULTS_KEY = "maps_export_enrichment_results_v1";
 
 const OBJECT_COLS = [
   "object_key", "source", "org_id", "title", "rating", "reviews",
@@ -11,6 +10,7 @@ const $ = (id) => document.getElementById(id);
 
 function setStatus(text) {
   $("status").textContent = text || "";
+  $("status").hidden = !text;
 }
 
 function setBusy(flag) {
@@ -66,7 +66,7 @@ function detectDomain(url) {
 
 function sourceLabel(source) {
   if (source === "travel") return "Яндекс Путешествия";
-  return source === "yandex" ? "Yandex" : source === "google" ? "Google" : source === "2gis" ? "2GIS" : "карта не открыта";
+  return source === "yandex" ? "Яндекс Карты" : source === "google" ? "Google Maps" : source === "2gis" ? "2ГИС" : "Карта не открыта";
 }
 
 async function activeTab() {
@@ -154,28 +154,12 @@ async function exportSession() {
   return true;
 }
 
-async function refreshStats() {
-  const [session, detailStorage] = await Promise.all([
-    loadSession(),
-    chrome.storage.local.get(ENRICHMENT_RESULTS_KEY)
-  ]);
-  const detailResults = detailStorage?.[ENRICHMENT_RESULTS_KEY] || {};
+async function refreshSource() {
   const tab = await activeTab();
-  const source = detectDomain(tab?.url || "");
+  const source = detectDomain(tab?.url);
   $("source").textContent = sourceLabel(source);
   $("source").dataset.source = source;
-  $("sessionCount").textContent = String(Object.keys(session.objects || {}).length);
-  $("snapshotCount").textContent = String((session.snapshots || []).length);
-  $("detailCount").textContent = String(Object.values(detailResults).filter((item) => item?.status === "success").length);
-
-  if (tab?.id) {
-    const overlayStats = await safeSend(tab.id, { type: "MAPS_EXPORT_OVERLAY_STATS" });
-    if (overlayStats?.ok) {
-      $("currentCount").textContent = String(overlayStats.current || 0);
-      $("sessionCount").textContent = String(overlayStats.total || 0);
-      $("snapshotCount").textContent = String(overlayStats.snapshots || 0);
-    }
-  }
+  $("btnShowPanel").hidden = source === "unknown";
 }
 
 async function openEnrichment() {
@@ -201,7 +185,7 @@ async function showPanel() {
     const tab = await activeTab();
     const source = detectDomain(tab?.url || "");
     if (source === "unknown") {
-      setStatus("Откройте Яндекс.Карты, 2GIS или Google Maps.");
+      setStatus("Выберите сервис для сбора.");
       return;
     }
     const ok = await ensureScripts(tab, source);
@@ -211,7 +195,7 @@ async function showPanel() {
     }
     const resp = await safeSend(tab.id, { type: "MAPS_EXPORT_OVERLAY_SHOW" });
     setStatus(resp?.ok ? "Панель открыта на странице." : "Панель уже должна быть на странице.");
-    await refreshStats();
+    await refreshSource();
   } finally {
     setBusy(false);
   }
@@ -227,7 +211,7 @@ async function clearSession() {
   const fresh = emptySession();
   await chrome.storage.local.set({ [STORAGE_KEY]: fresh });
   setStatus("Основная сессия и досбор сброшены.");
-  await refreshStats();
+  await refreshSource();
 }
 
 const RELEASE_CACHE_KEY = "maps_export_release_check_v1";
@@ -299,8 +283,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("btnInstructions").addEventListener("click", openInstructions);
   $("btnPrivacy").addEventListener("click", openPrivacy);
   try {
-    await refreshStats();
+    await refreshSource();
   } catch (error) {
-    setStatus(`Не удалось обновить статистику: ${error?.message || error}`);
+    setStatus(`Не удалось определить текущую вкладку: ${error?.message || error}`);
   }
 });

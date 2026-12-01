@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.13.2"
+  [string]$Version = "1.13.3"
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +36,10 @@ $files = @(
   "icons/icon-32.png",
   "icons/icon-48.png",
   "icons/icon-128.png",
+  "icons/yandex-maps.png",
+  "icons/google-maps.png",
+  "icons/2gis.png",
+  "icons/yandex-travel.png",
   "popup.html",
   "popup.js",
   "instructions.html",

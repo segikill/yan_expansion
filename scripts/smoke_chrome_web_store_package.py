@@ -45,7 +45,7 @@ def loaded_extension_id(context, path: Path) -> str:
 
 
 
-def check_travel_export(context, temp_root: Path) -> None:
+def check_travel_export(context, temp_root: Path, ext_id: str) -> None:
     page = context.new_page()
     search = "https://travel.yandex.ru/hotels/abkhazia/"
     dates = "checkinDate=2026-11-27&checkoutDate=2026-12-11&adults=2&roomCount=1"
@@ -91,6 +91,12 @@ def check_travel_export(context, temp_root: Path) -> None:
     assert row["Номер в предложении"] == "Двухместный номер"
     assert (row["lat"], row["lon"]) == (43.076563, 40.865615)
     print("PASS staged travel extension: price, room, coordinates, deduplication and XLSX")
+    popup = context.new_page()
+    page.bring_to_front()
+    popup.goto(f"chrome-extension://{ext_id}/popup.html", wait_until="domcontentloaded")
+    popup.locator("#btnShowPanel").wait_for(state="visible")
+    assert popup.locator("#source").inner_text() == "Яндекс Путешествия"
+    popup.close()
     page.close()
 
 
@@ -122,8 +128,18 @@ def main() -> int:
                 ext_id = loaded_extension_id(context, package)
                 page = context.new_page()
                 page.goto(f"chrome-extension://{ext_id}/popup.html", wait_until="domcontentloaded")
-                page.wait_for_selector("#btnShowPanel")
-                assert "Локальная обработка" in page.locator("aside.privacy-note").inner_text()
+                page.wait_for_selector(".service-links")
+                assert page.locator("#btnShowPanel").is_hidden()
+                assert page.locator(".stats").count() == 0
+                links = page.locator(".service-links a")
+                assert links.evaluate_all("(links) => links.map(link => link.href)") == [
+                    "https://yandex.ru/maps/", "https://www.google.com/maps",
+                    "https://2gis.ru/", "https://travel.yandex.ru/hotels/",
+                ]
+                assert links.evaluate_all("""(links) => links.every(link => {
+                    const icon = link.querySelector('img');
+                    return link.target === '_blank' && icon.complete && icon.naturalWidth > 0;
+                })""")
                 assert page.evaluate("chrome.runtime.getManifest().version") == VERSION
                 major, minor, patch = map(int, VERSION.split("."))
                 tags = (f"v{VERSION}", f"v{major}.{minor}.{patch + 1}")
@@ -149,7 +165,7 @@ def main() -> int:
                 assert page.locator("h1").inner_text() == "Конфиденциальность и данные"
                 assert "Всё хранится локально" in page.locator(".notice").inner_text()
                 print(f"PASS Chrome Web Store staged package: {ext_id}")
-                check_travel_export(context, temp_root)
+                check_travel_export(context, temp_root, ext_id)
             finally:
                 context.close()
     finally:
