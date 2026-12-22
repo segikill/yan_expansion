@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Ссылки Яндекс Карт</title>
+<body>
+<pre id="test-output"></pre>
+<script>
+  globalThis.chrome = {runtime: {getURL: () => "data:text/javascript,", onMessage: {addListener() {}}}};
+</script>
+<script src="../content.js"></script>
+<script>
+  const results = [];
+  for (const [path, expected] of [
+    ["1234567890", "1234567890/"],
+    ["1234567890/reviews/?tab=reviews", "1234567890/"],
+    ["1234567890/gallery/#photos", "1234567890/"],
+    ["cafe/1234567890/menu/", "cafe/1234567890/"],
+    ["123456abc/", ""],
+    ["1234/", ""]
+  ]) {
+    const base = "https://yandex.ru/maps/org/";
+    const row = cleanOrgUrl(base + path);
+    const ok = expected ? row.org_id === "1234567890" && row.url === base + expected : !row.org_id;
+    results.push({path, row, ok});
+  }
+  document.querySelector("#test-output").textContent = JSON.stringify(results);
+  document.documentElement.dataset.testResult = results.every(r => r.ok) ? "PASS" : "FAIL";
+</script>
+</body>
+</html>

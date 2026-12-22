@@ -247,12 +247,16 @@ async function waitForJob(status) {
   const fileOptions = {
     ...repeatOptions,
     workbook: { data: "fixture", name: "hotels.xlsx", sheet: "Hotels", column: 0 },
-    links: [{ row: 1, url: "https://yandex.ru/maps/org/test/1234567890/" }]
+    links: [
+      { row: 1, url: "https://yandex.ru/maps/org/1234567890/" },
+      { row: 2, url: "https://yandex.ru/maps/org/test/1234567890/" }
+    ]
   };
   assert.equal((await message({ type: "ENRICHMENT_START", options: fileOptions })).ok, true);
   tabsUpdatedHandler(storage[JOB_KEY].workers[0].tab_id, { status: "complete" });
   await waitForJob("completed");
   assert.equal((await message({ type: "ENRICHMENT_GET_STATE" })).saved_counts.xlsx, 1);
+  assert.deepEqual(Array.from(Object.values(storage[JOB_KEY].tasks)[0].rows), [1, 2]);
   const fileRun = storage[JOB_KEY].run_id;
   assert.equal((await message({ type: "ENRICHMENT_START", options: fileOptions })).ok, false);
   assert.equal(storage[JOB_KEY].run_id, fileRun);

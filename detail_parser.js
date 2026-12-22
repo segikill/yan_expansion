@@ -48,7 +48,7 @@
   function orgIdFromUrl(raw) {
     try {
       const url = new URL(raw);
-      const pathId = url.pathname.match(/\/maps\/org\/[^/]+\/(\d{5,})\/?/i)?.[1];
+      const pathId = url.pathname.match(/\/maps\/org\/(?:[^/]+\/)?(\d{5,})(?=\/|$)/i)?.[1];
       if (pathId) return pathId;
       const whatshereUri = url.searchParams.get("whatshere[uri]") || "";
       return whatshereUri.match(/[?&]oid=(\d{5,})/i)?.[1] || url.searchParams.get("oid")?.match(/^\d{5,}$/)?.[0] || "";

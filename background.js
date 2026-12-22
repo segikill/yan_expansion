@@ -104,7 +104,7 @@
   function orgIdFromYandexUrl(raw) {
     try {
       const url = new URL(raw);
-      const pathId = url.pathname.match(/\/maps\/org\/[^/]+\/(\d{5,})\/?/i)?.[1];
+      const pathId = url.pathname.match(/\/maps\/org\/(?:[^/]+\/)?(\d{5,})(?=\/|$)/i)?.[1];
       if (pathId) return pathId;
       const whatshereUri = url.searchParams.get("whatshere[uri]") || "";
       return whatshereUri.match(/[?&]oid=(\d{5,})/i)?.[1] || url.searchParams.get("oid")?.match(/^\d{5,}$/)?.[0] || "";
@@ -163,7 +163,7 @@
   }
 
   function publicState(job, resultCount, baseCount, savedCounts) {
-    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.13.3" };
+    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.13.4" };
   }
 
   async function getState() {

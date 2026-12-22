@@ -104,6 +104,7 @@ def check_light_theme(browser) -> tuple[bool, dict]:
 def main() -> int:
     fixtures = [
         Path(__file__).with_name("detail_parser.test.html").resolve(),
+        Path(__file__).with_name("yandex_urls.test.html").resolve(),
         Path(__file__).with_name("overlay_ui.test.html").resolve(),
         Path(__file__).with_name("two_gis_collector.test.html").resolve(),
         Path(__file__).with_name("two_gis_detail_parser.test.html").resolve(),

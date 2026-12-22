@@ -89,6 +89,10 @@
     parking_unguarded: parking.category_data.fields.guarded === false,
     parking_open: parking.category_data.fields.open_air === true,
     parking_street: parking.category_data.fields.street === true,
+    short_org_id: globalThis.MapsDetailParser.orgIdFromUrl("https://yandex.ru/maps/org/1234567890/?tab=features") === "1234567890",
+    short_org_gallery: globalThis.MapsDetailParser.orgIdFromUrl("https://yandex.ru/maps/org/1234567890/gallery/") === "1234567890",
+    short_org_no_slash: globalThis.MapsDetailParser.orgIdFromUrl("https://yandex.ru/maps/org/1234567890") === "1234567890",
+    malformed_org_id: !globalThis.MapsDetailParser.orgIdFromUrl("https://yandex.ru/maps/org/123456abc/"),
     whatshere_org_id: globalThis.MapsDetailParser.orgIdFromUrl("https://yandex.ru/maps/36/stavropol/?whatshere%5Buri%5D=ymapsbm1%3A%2F%2Forg%3Foid%3D63212781665") === "63212781665"
   };
   const passed = Object.values(checks).every(Boolean);

@@ -154,8 +154,9 @@ function cleanOrgUrl(href) {
     u.search = "";
     let path = u.pathname.replace(/\/menu\/?$/, "/").replace(/\/+$/, "/");
 
-    const m = path.match(/\/org\/[^/]+\/(\d{5,})\//);
-    const org_id = m ? m[1] : "";
+    const m = path.match(/^(\/maps\/org\/(?:[^/]+\/)?(\d{5,}))(?=\/|$)/i);
+    if (m) path = m[1] + "/";
+    const org_id = m ? m[2] : "";
 
     u.hostname = "yandex.ru";
     u.pathname = path;
