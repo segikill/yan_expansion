@@ -91,7 +91,7 @@ async function ensureScripts(tab, source) {
     ? ["xlsx.full.min.js", "google_content.js", "overlay.js"]
     : source === "travel"
       ? ["xlsx.full.min.js", "travel_parser.js", "travel_content.js", "overlay.js"]
-      : ["xlsx.full.min.js", "yandex_coordinates.js", "content.js", "overlay.js"];
+      : ["xlsx.full.min.js", "yandex_coordinates.js", "content.js", "coverage.js", "overlay.js"];
 
   try {
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files });

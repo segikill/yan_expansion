@@ -34,6 +34,7 @@
   let lastRows = [];
   let lastSnapshot = null;
   let busy = false;
+  let coverage;
   let shadow = null;
   let els = {};
   let collectTimer = null;
@@ -290,7 +291,7 @@
     update2gisControls();
   }
 
-  async function collectPreview(silent = true) {
+  async function collectPreview(silent = true, strict = false) {
     const api = getCollector();
     if (!api || typeof api.collect !== "function") {
       lastRows = [];
@@ -321,6 +322,7 @@
     } catch (e) {
       console.warn("Maps Export preview error:", e);
       if (!silent) setStatus("Ошибка сбора");
+      if (strict) throw e;
       return lastRows;
     }
   }
@@ -332,7 +334,8 @@
     try {
       const api = getCollector();
       const source = api?.source || "unknown";
-      const rows = await collectPreview(true);
+      if (coverage) await coverage.settle();
+      const rows = await collectPreview(true, !!coverage);
 
       if (!rows.length) {
         setStatus("На экране нет объектов");
@@ -343,7 +346,9 @@
         ? await Promise.resolve(api.context())
         : { source, query: "", page_url: location.href, map_state: {}, captured_at: nowIso() };
 
+      const area = coverage?.capture(rows);
       const snapshot = {
+        ...(area?.zone ? { coverage: area.zone } : {}),
         snapshot_id: `snap_${Date.now()}`,
         snapshot_index: session.snapshots.length + 1,
         source,
@@ -400,7 +405,8 @@
       await saveSession();
       updateStats();
       const page = source === "travel" ? Number(snapshot.navigation_token) / 50 + 1 : 0;
-      setStatus(`Добавлено ${snapshot.added_count} · дублей ${snapshot.duplicate_count}${Number.isInteger(page) && page > 0 ? ` · стр. ${page}` : ""}`);
+      if (area) setStatus(`+${snapshot.added_count} · ${area.zone ? 'Контур сохранён' : area.hint}`);
+      else setStatus(`Добавлено ${snapshot.added_count} · дублей ${snapshot.duplicate_count}${Number.isInteger(page) && page > 0 ? ` · стр. ${page}` : ""}`);
     } catch (e) {
       console.error("Maps Export fix error:", e);
       setStatus("Не удалось зафиксировать");
@@ -513,7 +519,7 @@
 
   function scheduleCollect() {
     clearTimeout(collectTimer);
-    collectTimer = setTimeout(() => collectPreview(true), 900);
+    collectTimer = setTimeout(() => { if (!coverage || !document.hidden) collectPreview(true); }, 900);
   }
 
   function bindDrag(host, handle) {
@@ -857,6 +863,30 @@
         @media (prefers-reduced-motion: reduce) {
           *, *::before, *::after { animation: none !important; transition: none !important; }
         }
+        .mx-panel,.mx-mini { backdrop-filter:none; box-shadow:0 6px 22px #04122535,0 1px 5px #05162b25; }
+        .mx-panel::before { display:none; }
+        .mx-panel { background:#0c1a2b; border-radius:16px; }
+        .mx-title { font-size:14px; letter-spacing:-.02em; }
+        .mx-source,.mx-label { color:#a0b6cc; }
+        .mx-head { padding:12px; }
+        .mx-stats { gap:0; border-radius:10px; background:#ffffff08; padding:8px 0; }
+        .mx-panel .mx-stats .mx-card { padding:1px 0; text-align:center; background:none; border:none; border-radius:0; }
+        .mx-panel .mx-stats .mx-card + .mx-card { border-left:1px solid #829fc436; }
+        .mx-num { font-variant-numeric:tabular-nums; font-size:17px; }
+        .mx-main-btn,.mx-small-btn { font-size:12px; font-weight:650; letter-spacing:0; border-radius:9px; text-transform:none; }
+        .mx-main-btn { background:linear-gradient(110deg,#56e2fa,#61baff); font-size:13px; font-weight:750; }
+        #coverage:not([hidden]) { display:flex; align-items:center; gap:8px; padding:0 10px; height:36px; }
+        #coverage[aria-pressed=true] { border-color:#48c8ff52; background:#2fb9ff12; color:#b6eaff; }
+        #coverage i { margin-left:auto; background:#627589; width:28px; height:16px; padding:3px; border-radius:12px; }
+        #coverage i::after { content:""; display:block; width:10px; height:10px; background:white; border-radius:50%; }
+        #coverage[aria-pressed=true] i { background:#42d4ff; }
+        #coverage[aria-pressed=true] i::after { transform:translateX(12px); background:#09243b; }
+        #reset { color:#ffbdbd; }
+        :host([data-theme="theme-light"]) #reset { color:#9d3039; }
+        :host([data-theme="theme-light"]) #coverage[aria-pressed=true] { color:#06549b; background:#e9f5ff; border-color:#b1d6f4; }
+        :host([data-theme="theme-light"]) .mx-stats { background:#eef4fa; }
+        button:focus-visible { outline:2px solid #2396ff; outline-offset:1px; }
+
       </style>
       <div class="mx-wrap">
         <div class="mx-panel" id="mxPanel" role="dialog" aria-label="Панель сбора организаций">
@@ -877,6 +907,10 @@
               <div class="mx-card"><span class="mx-num" id="snapshots">0</span><span class="mx-label">фиксаций</span></div>
             </div>
             <button type="button" class="mx-main-btn" id="fix">Зафиксировать</button>
+            <button type="button" class="mx-small-btn" hidden id="coverage" style="width:100%;margin-top:6px" title="Контур сохраняется при фиксации после конца списка. Показать или скрыть границы текущего поиска">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+              Контуры сбора<i aria-hidden="true"></i>
+            </button>
             <div class="mx-actions">
               <button type="button" class="mx-small-btn" id="xlsx">Скачать XLSX</button>
               <button type="button" class="mx-small-btn" id="reset">Сбросить</button>
@@ -924,6 +958,10 @@
       miniNumbers: shadow.getElementById("miniNumbers")
     };
 
+    if (getCollector()?.source === "yandex" && globalThis.createMapsCoverage) {
+      coverage = globalThis.createMapsCoverage(shadow.getElementById("coverage"),
+        prefs.showCoverage !== false, savePrefs, () => session);
+    }
     bindDrag(host, els.dragHandle);
     bindDrag(host, els.miniBar);
 
@@ -960,6 +998,26 @@
   }
 
   function installAutoPreview() {
+    if (coverage) {
+      // Ignore tile churn. Only result DOM changes affect the Yandex preview.
+      const results = ".search-list-view,.add-business-view,a[href*='/maps/org/']";
+      const observer = new MutationObserver(records => {
+        for (const change of records) {
+          const target = change.target;
+          if (target.closest?.(".map-container")) continue;
+          if (target.closest?.(".search-list-view") ||
+              [...change.addedNodes,...change.removedNodes].some(n => n.nodeType===1 &&
+                (n.matches(".map-container,"+results) || n.querySelector(".map-container,"+results)))) {
+            coverage.changed();
+            scheduleCollect();
+            return;
+          }
+        }
+      });
+      observer.observe(document.body || document.documentElement,{childList:true,subtree:true});
+      document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleCollect(); });
+      return;
+    }
     const observer = new MutationObserver(scheduleCollect);
     observer.observe(document.body || document.documentElement, {
       childList: true,
@@ -979,6 +1037,7 @@
     if (area !== "local") return;
     if (changes[STORAGE_KEY]) {
       applyStoredSession(changes[STORAGE_KEY].newValue);
+      coverage?.update();
       updateStats();
     }
     if (changes[ENRICHMENT_JOB_KEY]?.newValue?.status === "idle") {
@@ -1025,3 +1084,4 @@
     setStatus("готово");
   })();
 })();
+

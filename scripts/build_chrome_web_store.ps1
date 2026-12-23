@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.13.4"
+  [string]$Version = "1.14.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,6 +46,7 @@ $files = @(
   "privacy.html",
   "background.js",
   "content.js",
+  "coverage.js",
   "overlay.js",
   "google_content.js",
   "travel_parser.js",
