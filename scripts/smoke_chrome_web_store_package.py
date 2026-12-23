@@ -142,7 +142,7 @@ def main() -> int:
                 })""")
                 assert page.evaluate("chrome.runtime.getManifest().version") == VERSION
                 major, minor, patch = map(int, VERSION.split("."))
-                tags = (f"v{VERSION}", f"v{major}.{minor}.{patch + 1}")
+                tags = (f"v{VERSION}", f"v{major}.{minor}.{patch + 1}", f"v{VERSION}")
                 for tag in tags:
                     url = f"https://github.com/segikill/yan_expansion/releases/download/{tag}/maps-export-overlay-{tag[1:]}.zip"
                     page.evaluate(
@@ -152,6 +152,12 @@ def main() -> int:
                         {"tag": tag, "url": url},
                     )
                     page.reload(wait_until="domcontentloaded")
+                    page.wait_for_function(
+                        """async version => {
+                            const title = await chrome.action.getTitle({});
+                            return version ? title.endsWith(" " + version) : title === chrome.runtime.getManifest().name;
+                        }""", arg="" if tag == f"v{VERSION}" else tag[1:], timeout=6000
+                    )
                     indicator = page.locator("#releaseUpdate")
                     if tag == f"v{VERSION}":
                         assert indicator.is_hidden()

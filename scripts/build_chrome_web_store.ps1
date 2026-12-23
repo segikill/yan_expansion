@@ -45,6 +45,7 @@ $files = @(
   "instructions.html",
   "privacy.html",
   "background.js",
+  "release_check.js",
   "content.js",
   "coverage.js",
   "geo/boundary.js",

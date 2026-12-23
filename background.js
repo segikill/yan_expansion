@@ -1,4 +1,4 @@
-if (typeof importScripts === "function") importScripts("session_log.js");
+if (typeof importScripts === "function") importScripts("session_log.js", "release_check.js");
 (function initEnrichmentController() {
   "use strict";
 
@@ -1221,6 +1221,9 @@ if (typeof importScripts === "function") importScripts("session_log.js");
 
   async function handleMessage(message, sender) {
     switch (message?.type) {
+      case "CHECK_MAPS_RELEASE":
+        if (sender.url !== api.runtime.getURL("popup.html")) return null;
+        return globalThis.checkMapsRelease();
       case "ENRICHMENT_WINDOW_SIZES":
       case "ENRICHMENT_RESIZE_WINDOW":
         return serial(() => resizeRunWindows(message, sender));

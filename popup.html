@@ -123,6 +123,7 @@
     }
     .privacy-note b { color: #ccefff; }
     #releaseUpdate:not([hidden]) { display: inline-block; vertical-align: 2px; }
+    #releaseZip { margin-left: 6px; }
     #releaseUpdate summary { cursor: pointer; list-style: none; color: #9eb0c6; font-size: 12px; }
     #releaseUpdate summary::-webkit-details-marker { display: none; }
     #releaseUpdate summary:hover, #releaseUpdate summary:focus-visible, #releaseZip { color: var(--cyan); }
@@ -171,23 +172,23 @@
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
         <div>
-          <div class="eyebrow">Сбор данных с карт</div>
+          <div class="eyebrow">Из карт в Excel</div>
           <div class="title">Maps Export <span class="version" id="installedVersion"></span>
             <details id="releaseUpdate" hidden>
               <summary title="Доступно обновление" aria-label="Доступно обновление">↑</summary>
               <div class="privacy-note release-menu">
                 <b id="releaseVersion"></b>
                 <a id="releaseZip" target="_blank" rel="noopener noreferrer">Скачать ZIP</a>
-                <div>Распакуйте ZIP в текущую папку расширения с заменой файлов. На странице расширений нажмите «Обновить».</div>
+                <div>Замените файлы в папке расширения содержимым ZIP. На странице расширений нажмите «Обновить».</div>
               </div>
             </details></div>
         </div>
       </div>
-      <div class="source-badge" id="source" title="Текущая вкладка" data-source="unknown">Карта не открыта</div>
+      <div class="source-badge" id="source" title="Текущая вкладка" data-source="unknown">Сервис не выбран</div>
     </header>
 
     <nav class="services" aria-labelledby="servicesTitle">
-      <h2 id="servicesTitle">Открыть сервис</h2>
+      <h2 id="servicesTitle">Выберите сервис</h2>
       <div class="service-links">
         <a href="https://yandex.ru/maps/" target="_blank" rel="noopener noreferrer">
           <img src="icons/yandex-maps.png" alt="" /><span>Яндекс Карты</span>
@@ -205,11 +206,11 @@
     </nav>
 
     <section class="actions" aria-label="Действия">
-      <button type="button" id="btnShowPanel" class="primary" hidden>Открыть панель на карте</button>
-      <button type="button" id="btnEnrichment" class="secondary">Досбор деталей по URL</button>
+      <button type="button" id="btnShowPanel" class="primary" hidden>Показать панель сбора</button>
+      <button type="button" id="btnEnrichment" class="secondary">Досбор по ссылкам</button>
       <div class="row">
         <button type="button" id="btnExport" class="secondary">Скачать XLSX</button>
-        <button type="button" id="btnClear" class="danger">Сбросить сессию</button>
+        <button type="button" id="btnClear" class="danger">Очистить данные</button>
       </div>
       <div class="footer-links">
         <button type="button" id="btnInstructions" class="ghost">Как пользоваться</button>

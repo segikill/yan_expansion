@@ -893,7 +893,7 @@
               <div class="mx-2gis-progress" aria-hidden="true"><i id="gis2Progress"></i></div>
               <span class="mx-2gis-meta" id="gis2ScanMeta">0/0 карточек</span>
             </div>
-            <button type="button" class="mx-small-btn" id="details" style="width:100%;margin-top:6px">Досбор деталей по URL</button>
+            <button type="button" class="mx-small-btn" id="details" style="width:100%;margin-top:6px">Досбор по ссылкам</button>
             <div class="mx-status" role="status" aria-live="polite"><span id="status">Готово к сбору</span><span class="mx-last" id="last">нет фиксаций</span></div>
           </div>
         </div>
@@ -967,7 +967,7 @@
     });
 
     setOverlayCollapsed(!!prefs.collapsed);
-    els.details.textContent = getCollector()?.source === "2gis" ? "Подробный досбор 2ГИС" : "Досбор деталей по URL";
+    els.details.textContent = getCollector()?.source === "2gis" ? "Подробный досбор 2ГИС" : "Досбор по ссылкам";
     await constrainHostToViewport(host);
     window.addEventListener("resize", () => constrainHostToViewport(host).catch(() => {}), { passive: true });
   }
