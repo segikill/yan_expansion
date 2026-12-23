@@ -220,7 +220,13 @@ async function checkReleaseUpdate() {
     if (!update?.url) return;
     $("releaseVersion").textContent = `Доступна версия ${update.tag.replace(/^v/i, "")}`;
     $("releaseZip").href = update.url;
-    $("releaseUpdate").hidden = false;
+    const button = $("releaseUpdate");
+    const menu = $("releaseMenu");
+    button.addEventListener("click", () => {
+      menu.hidden = !menu.hidden;
+      button.setAttribute("aria-expanded", String(!menu.hidden));
+    });
+    button.hidden = false;
   } catch { /* Collection remains available offline. */ }
 }
 

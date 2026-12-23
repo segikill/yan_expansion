@@ -141,6 +141,8 @@ def main() -> int:
                     return link.target === '_blank' && icon.complete && icon.naturalWidth > 0;
                 })""")
                 assert page.evaluate("chrome.runtime.getManifest().version") == VERSION
+                # Finish the real startup request before seeding test versions.
+                page.evaluate("() => chrome.runtime.sendMessage({type: 'CHECK_MAPS_RELEASE'})")
                 major, minor, patch = map(int, VERSION.split("."))
                 tags = (f"v{VERSION}", f"v{major}.{minor}.{patch + 1}", f"v{VERSION}")
                 for tag in tags:
@@ -164,9 +166,22 @@ def main() -> int:
                     else:
                         indicator.wait_for(state="visible")
                         assert page.locator("#releaseZip").is_hidden()
-                        indicator.locator("summary").click()
+                        services = page.locator(".services")
+                        before = services.bounding_box()
+                        indicator.click()
+                        panel = page.locator("#releaseMenu").bounding_box()
+                        after = services.bounding_box()
+                        assert after["y"] >= panel["y"] + panel["height"]
+                        assert after["y"] - before["y"] >= panel["height"]
+                        assert indicator.get_attribute("aria-expanded") == "true"
                         assert page.locator("#releaseZip").is_visible()
                         assert page.locator("#releaseZip").get_attribute("href") == url
+                        for service in links.all():
+                            service.click(trial=True, timeout=1500)
+                        indicator.press("Enter")
+                        assert indicator.get_attribute("aria-expanded") == "false"
+                        assert page.locator("#releaseMenu").is_hidden()
+                        assert services.bounding_box() == before
                 page.goto(f"chrome-extension://{ext_id}/privacy.html", wait_until="domcontentloaded")
                 assert page.locator("h1").inner_text() == "Конфиденциальность и данные"
                 assert "Всё хранится локально" in page.locator(".notice").inner_text()
