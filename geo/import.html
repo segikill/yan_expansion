@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Граница территории · Maps Export</title>
+<style>
+*{box-sizing:border-box} body{margin:0;min-height:100vh;display:grid;place-items:center;background:#071220;color:#f1f7ff;font:14px/1.5 system-ui,sans-serif}
+main{width:min(470px,94vw);background:#0d1d30;padding:26px;border:1px solid #253b53;border-radius:20px;box-shadow:0 12px 40px #0003}
+header{display:flex;align-items:center;gap:9px;color:#7adfff;font-weight:700}
+h1{font-size:23px;margin:17px 0 4px;letter-spacing:-.4px} p,small{color:#aac0d7;margin:4px 0 18px}
+button,select{font:inherit;background:#152b43;color:inherit;border:1px solid #334e6b;border-radius:10px;padding:10px 14px;cursor:pointer}
+select{display:block;width:100%;margin-top:5px}
+#pick{width:100%;padding:20px;border:1px dashed #56809c;background:#102840;color:#79e3ff;overflow-wrap:anywhere;font-weight:650}
+#pick:hover,#pick.drag{background:#173853}#pick small{display:block;font-weight:400;margin:6px 0 0}
+#options{display:block;margin-top:16px}#options[hidden]{display:none}
+footer{display:flex;gap:8px;margin-top:20px}#apply{flex:1;background:#60d7ff;color:#061629;font-weight:700;border:0}
+#apply:disabled{opacity:.42;cursor:default}#status{margin-top:14px;color:#bccfe0;overflow-wrap:anywhere;font-size:13px}
+#status.error{color:#ffb09f}
+</style></head>
+<body><main>
+<header><img width="24" height="24" src="../icons/icon-48.png" alt="">Maps Export</header>
+<h1>Граница территории</h1>
+<p>Выберите полигональный слой для Яндекс Карт. Новый слой заменит текущую границу.</p>
+<input id="file" type="file" hidden accept=".geojson,.json,.gpkg">
+<button id="pick"><span id="filename">Выберите файл или перетащите сюда</span><small>GeoJSON · GeoPackage · до 128 МБ</small></button>
+<label id="options" hidden>Слой<select id="layer"></select></label>
+<div role="status" id="status">Обработка на этом устройстве. Сохраняются только границы и сведения о слое.</div>
+<footer><button id="cancel">Отмена</button><button id="apply" disabled>Добавить на карту</button></footer>
+</main><script src="import.js"></script></body></html>

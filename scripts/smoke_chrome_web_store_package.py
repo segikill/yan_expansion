@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["version"]
-ARCHIVE = ROOT / "release" / f"maps-export-overlay-{VERSION}-private.zip"
+ARCHIVE = ROOT / "release" / f"maps-export-overlay-{VERSION}.zip"
 
 def loaded_extension_id(context, path: Path) -> str:
     deadline = time.time() + 8
@@ -144,7 +144,7 @@ def main() -> int:
                 major, minor, patch = map(int, VERSION.split("."))
                 tags = (f"v{VERSION}", f"v{major}.{minor}.{patch + 1}")
                 for tag in tags:
-                    url = f"https://github.com/segikill/yan_expansion/releases/download/{tag}/maps-export-overlay-{tag[1:]}-private.zip"
+                    url = f"https://github.com/segikill/yan_expansion/releases/download/{tag}/maps-export-overlay-{tag[1:]}.zip"
                     page.evaluate(
                         """async ({tag, url}) => chrome.storage.local.set({
                             maps_export_release_check_v1: {checkedAt: Date.now(), tag, url}

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Maps Export Overlay: Yandex, Google, 2GIS",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "description": "Сбор объектов с карт и досбор подробных данных по URL в фоновых вкладках.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -20,6 +20,9 @@
   },
   "background": {
     "service_worker": "background.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "permissions": [
     "scripting",
@@ -56,7 +59,9 @@
         "xlsx.full.min.js",
         "yandex_coordinates.js",
         "content.js",
+        "geo/boundary.js",
         "coverage.js",
+        "session_log.js",
         "overlay.js"
       ],
       "run_at": "document_idle"
@@ -93,6 +98,7 @@
       "js": [
         "xlsx.full.min.js",
         "google_content.js",
+        "session_log.js",
         "overlay.js"
       ],
       "run_at": "document_idle"
@@ -105,6 +111,7 @@
         "xlsx.full.min.js",
         "travel_parser.js",
         "travel_content.js",
+        "session_log.js",
         "overlay.js"
       ],
       "run_at": "document_idle"

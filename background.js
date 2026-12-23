@@ -1,3 +1,4 @@
+if (typeof importScripts === "function") importScripts("session_log.js");
 (function initEnrichmentController() {
   "use strict";
 
@@ -30,6 +31,7 @@
   }
 
   async function storageGet(key) {
+    if (key===SESSION_KEY && globalThis.MapsSessionLog) return MapsSessionLog.current();
     const data = await api.storage.local.get(key);
     return data?.[key];
   }
@@ -163,7 +165,7 @@
   }
 
   function publicState(job, resultCount, baseCount, savedCounts) {
-    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.14.0" };
+    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.0" };
   }
 
   async function getState() {
@@ -578,10 +580,13 @@
       const coordinates = validCoordinatePair(result?.lat, result?.lon);
       const baseObject = job.source === "xlsx" ? null : session?.objects?.[objectKey];
       if (coordinates && baseObject) {
-        baseObject.lat = coordinates.lat;
-        baseObject.lon = coordinates.lon;
-        session.updated_at = nowIso();
-        storagePatch[SESSION_KEY] = session;
+        if(globalThis.MapsSessionLog && session.id) {
+          Object.assign(storagePatch, MapsSessionLog.patch(session.id,(session.seq||0)+1,{objectKey,coordinates}));
+        } else {
+          Object.assign(baseObject,coordinates);
+          session.updated_at=nowIso();
+          storagePatch[SESSION_KEY]=session;
+        }
       }
       task.status = "success";
       task.completed_at = nowIso();
@@ -875,23 +880,35 @@
     return { ok: true, tab_id: tab.id };
   }
 
-  function workerWindowBounds(area, limit) {
+  function workerWindowBounds(area, count, withSummary) {
     const { left, top, width, height } = area || {};
     if (![left, top, width, height].every(Number.isInteger) ||
-        width < 420 || height < 260 || width > 32768 || height > 32768) return [];
+        width < 320 || height < 220 || width > 32768 || height > 32768) return [];
     const gap = 12;
-    const fitsStandard = Math.floor((width + gap) / (520 + gap)) *
-      Math.floor((height + gap) / (320 + gap)) >= limit;
-    const tileWidth = fitsStandard ? 520 : 420;
-    const tileHeight = fitsStandard ? 320 : 260;
-    const columns = Math.floor((width + gap) / (tileWidth + gap));
-    const rows = Math.floor((height + gap) / (tileHeight + gap));
-    return Array.from({ length: Math.min(limit, columns * rows) }, (_, index) => ({
-      left: left + (index % columns) * (tileWidth + gap),
-      top: top + Math.floor(index / columns) * (tileHeight + gap),
-      width: tileWidth,
-      height: tileHeight
+    const capacity = Math.floor((width + gap) / (420 + gap)) * Math.floor((height + gap) / (260 + gap));
+    count = Math.min(count, Math.max(1, capacity - Number(withSummary)));
+    const w = Math.min(800, width), h = Math.min(700, height);
+    const summary = { width: Math.min(width, 520), height: Math.min(height, 320) };
+    // Reserve room for the summary where possible. Cascade when a grid
+    // would otherwise shrink the cards or drop a group of workers.
+    const bottom = withSummary && height >= h + gap + summary.height;
+    const right = withSummary && !bottom && width >= w + gap + summary.width;
+    const availableWidth = width - (right ? summary.width + gap : 0);
+    const availableHeight = height - (bottom ? summary.height + gap : 0);
+    const cols = Math.floor((availableWidth + gap) / (w + gap));
+    const rows = Math.floor((availableHeight + gap) / (h + gap));
+    const grid = cols * rows >= count;
+    const dx = Math.min(w + gap, (availableWidth - w) / Math.max(1, count - 1));
+    const dy = Math.min(42, (availableHeight - h) / Math.max(1, count - 1));
+    const slots = Array.from({ length: count }, (_, i) => ({
+      left: left + (grid ? (i % cols) * (w + gap) : Math.round(i * dx)),
+      top: top + (grid ? Math.floor(i / cols) * (h + gap) : Math.round(i * dy)),
+      width: w, height: h
     }));
+    if (withSummary) slots.push({
+      ...summary, left: left + width - summary.width, top: top + height - summary.height
+    });
+    return slots;
   }
 
   const arrangedWorkerWindowIds = new Set();
@@ -1069,15 +1086,8 @@
     const job = await loadJob();
     if (job.status !== "running" || pendingStops) throw new Error("Сначала запустите досбор.");
     const desiredCount = split ? Math.ceil(job.workers.length / 4) : 1;
-    let bounds = workerWindowBounds(area, desiredCount + 1);
-    if (bounds.length < 2) {
-      const { left, top, width, height } = area || {};
-      if (![left, top, width, height].every(Number.isInteger) || width < 320 || height < 220) {
-        throw new Error("На экране недостаточно места для рабочих окон и сводки.");
-      }
-      const slot = { left, top, width: Math.min(width, 420), height: Math.min(height, 260) };
-      bounds = [slot, { ...slot }];
-    }
+    const bounds = workerWindowBounds(area, desiredCount, true);
+    if (!bounds.length) throw new Error("На экране недостаточно места для рабочих окон и сводки.");
     const siteCount = bounds.length - 1;
     const parallel = split && siteCount === desiredCount && bounds[0] !== bounds.at(-1) &&
       (bounds[0].left !== bounds.at(-1).left || bounds[0].top !== bounds.at(-1).top);
@@ -1126,7 +1136,7 @@
     if (!tabs.length || !["running", "paused", "blocked"].includes(job.status)) {
       throw new Error("Сначала запустите досбор.");
     }
-    const bounds = workerWindowBounds(area, tabs.length + Number(withSummary));
+    const bounds = workerWindowBounds(area, tabs.length, withSummary);
     if (!bounds.length) throw new Error("На этом экране недостаточно места для рабочего окна.");
     let summaryOpened = false;
     let summaryError = "";
@@ -1232,6 +1242,16 @@
       case "ENRICHMENT_STOP": return stopJob();
       case "ENRICHMENT_FORCE_RESET": return forceResetEnrichment(message.importOnly === true);
       case "ENRICHMENT_RETRY_ERRORS": return retryErrors(message.area, sender);
+      case "SESSION_INIT": return serial(async()=>{
+        if (!(await storageGet(SESSION_KEY))) return MapsSessionLog.reset(message.fresh);
+        return {ok:true};
+      });
+      case "SESSION_RESET": return serial(()=>MapsSessionLog.reset(message.fresh));
+      case "SESSION_APPEND": return serial(()=>MapsSessionLog.append(message));
+      case "OPEN_BOUNDARY": {
+        await api.tabs.create({url:api.runtime.getURL("geo/import.html"),active:true});
+        return {ok:true};
+      }
       case "OPEN_ENRICHMENT": {
         let sourceTab = sender?.tab || null;
         if (!sourceTab?.id && Number.isInteger(message.source_tab_id)) {

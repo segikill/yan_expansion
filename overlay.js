@@ -7,13 +7,7 @@
   const ENRICHMENT_JOB_KEY = "maps_export_enrichment_job_v1";
   const THEME_KEY = "maps_export_ui_theme_v1";
 
-  const BASE_COLS = [
-    "org_id", "title", "rating", "reviews",
-    "categories_all", "address",
-    "photos_count", "lat", "lon",
-    "url", "scraped_at"
-  ];
-
+  const log = globalThis.MapsSessionLog;
   const OBJECT_COLS = [
     "object_key", "source", "org_id", "title", "rating", "reviews",
     "categories_all", "address", "photos_count",
@@ -149,37 +143,26 @@
     return fallback.trim() ? `${source}:hash_${hashString(fallback)}` : "";
   }
 
-  function mergeObject(oldObj, newObj, snapshot) {
-    const merged = { ...oldObj };
-
-    for (const key of BASE_COLS) {
-      if (key === "lat" || key === "lon") continue;
-      const v = newObj[key];
-      if (v !== "" && v != null) merged[key] = v;
+  let loadingSession;
+  function loadSession() {
+    return loadingSession ||= restoreSession().finally(()=>{loadingSession=null;});
+  }
+  async function restoreSession() {
+    let state=await log.read();
+    if (!state) {
+      const response=await chrome.runtime.sendMessage({type:"SESSION_INIT",fresh:emptySession()});
+      if(!response?.ok) throw Error("Не удалось открыть сессию");
+      state=await log.read();
     }
-
-    const point = normalizeCoordinatePair(newObj);
-    Object.assign(merged, point.lat === "" ? normalizeCoordinatePair(oldObj) : point);
-    if (newObj.travel_offer) merged.travel_offer = newObj.travel_offer;
-    if (newObj.room_count) merged.room_count = newObj.room_count;
-    merged.source = oldObj.source || newObj.source;
-    merged.last_snapshot_id = snapshot.snapshot_id;
-    merged.last_seen_at = snapshot.created_at;
-    merged.seen_count = Number(oldObj.seen_count || 0) + 1;
-
-    const ids = new Set(Array.isArray(oldObj.snapshot_ids)
-      ? oldObj.snapshot_ids
-      : String(oldObj.snapshot_ids || "").split(" | ").filter(Boolean));
-    ids.add(snapshot.snapshot_id);
-    merged.snapshot_ids = Array.from(ids);
-
-    return merged;
+    applyStoredSession(state);
   }
 
-  async function loadSession() {
-    const obj = await chrome.storage.local.get(STORAGE_KEY);
-    applyStoredSession(obj?.[STORAGE_KEY]);
-    if (!obj?.[STORAGE_KEY]) await saveSession();
+  function accept(batch) {
+    if (!batch || !log.apply(session,batch)) return false;
+    lastSnapshot=session.snapshots.at(-1) || null;
+    coverage?.update(batch);
+    updateStats();
+    return true;
   }
 
   function applyStoredSession(s) {
@@ -195,11 +178,6 @@
       session = emptySession();
     }
     lastSnapshot = session.snapshots[session.snapshots.length - 1] || null;
-  }
-
-  async function saveSession() {
-    session.updated_at = nowIso();
-    await chrome.storage.local.set({ [STORAGE_KEY]: session });
   }
 
   function setBusy(flag) {
@@ -334,7 +312,7 @@
     try {
       const api = getCollector();
       const source = api?.source || "unknown";
-      if (coverage) await coverage.settle();
+      const area = coverage?.capture();
       const rows = await collectPreview(true, !!coverage);
 
       if (!rows.length) {
@@ -346,10 +324,10 @@
         ? await Promise.resolve(api.context())
         : { source, query: "", page_url: location.href, map_state: {}, captured_at: nowIso() };
 
-      const area = coverage?.capture(rows);
-      const snapshot = {
+      const id=session.id, seq=session.seq || 0;
+      let snapshot = {
         ...(area?.zone ? { coverage: area.zone } : {}),
-        snapshot_id: `snap_${Date.now()}`,
+        snapshot_id: 'snap_'+Date.now()+'_'+(seq+1),
         snapshot_index: session.snapshots.length + 1,
         source,
         query: context?.query || "",
@@ -364,46 +342,21 @@
         created_at: nowIso()
       };
 
-      for (const row of rows) {
-        const key = row.object_key || makeObjectKey(source, row);
-        if (!key) continue;
-
-        if (!session.objects[key]) {
-          session.objects[key] = {
-            ...row,
-            object_key: key,
-            source,
-            first_snapshot_id: snapshot.snapshot_id,
-            last_snapshot_id: snapshot.snapshot_id,
-            snapshot_ids: [snapshot.snapshot_id],
-            seen_count: 1,
-            first_seen_at: snapshot.created_at,
-            last_seen_at: snapshot.created_at
-          };
-          snapshot.added_count++;
-        } else {
-          session.objects[key] = mergeObject(session.objects[key], row, snapshot);
-          snapshot.duplicate_count++;
+      snapshot.added_count=rows.filter(row=>!session.objects[row.object_key]).length;
+      snapshot.duplicate_count=rows.length-snapshot.added_count;
+      const response=await chrome.runtime.sendMessage({type:"SESSION_APPEND",id,seq,snapshot,rows});
+      if(!response?.ok) {
+        if (response?.conflict) {
+          await loadSession();
+          coverage?.update();
+          updateStats();
+          setStatus("Сессия изменена в другой вкладке. Повторите фиксацию");
+          return;
         }
-
-        session.observations.push({
-          snapshot_id: snapshot.snapshot_id,
-          snapshot_index: snapshot.snapshot_index,
-          object_key: key,
-          source,
-          org_id: row.org_id || "",
-          title: row.title || "",
-          lat: row.lat ?? "",
-          lon: row.lon ?? "",
-          url: row.url || "",
-          seen_at: snapshot.created_at
-        });
+        throw Error(response?.error || "Ошибка записи");
       }
-
-      session.snapshots.push(snapshot);
-      lastSnapshot = snapshot;
-      await saveSession();
-      updateStats();
+      // The local change event and the response can arrive in either order.
+      accept({id,seq:seq+1,snapshot,rows,updated_at:response.updated_at});
       const page = source === "travel" ? Number(snapshot.navigation_token) / 50 + 1 : 0;
       if (area) setStatus(`+${snapshot.added_count} · ${area.zone ? 'Контур сохранён' : area.hint}`);
       else setStatus(`Добавлено ${snapshot.added_count} · дублей ${snapshot.duplicate_count}${Number.isInteger(page) && page > 0 ? ` · стр. ${page}` : ""}`);
@@ -494,9 +447,8 @@
       api.stopAutoScan?.();
       api.clear?.();
     }
-    session = emptySession();
-    lastSnapshot = null;
-    await saveSession();
+    const reset=await chrome.runtime.sendMessage({type:"SESSION_RESET",fresh:emptySession()});
+    if(!reset?.ok)return setStatus("Ошибка сброса сессии");
     updateStats();
     setStatus("Основная сессия и досбор сброшены");
   }
@@ -887,6 +839,16 @@
         :host([data-theme="theme-light"]) .mx-stats { background:#eef4fa; }
         button:focus-visible { outline:2px solid #2396ff; outline-offset:1px; }
 
+        #geoPanel {margin-top:6px; font:500 11px/1.35 system-ui}
+        #geoPanel [hidden] {display:none!important}
+        #geoLoad {width:100%; text-align:left; padding-left:11px}
+        #geoLoad:before {content:""; display:inline-block; width:12px; height:10px; border:2px dashed #f58b34; border-radius:3px; margin-right:8px; vertical-align:-2px}
+        #geoInfo {margin-top:5px; padding:8px; border:1px solid #ee9d4f66; border-radius:10px; background:#ee9d4f0a}
+        #geoName {display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px}
+        #geoMeta {display:block; margin:3px 0 7px; opacity:.85}
+        #geoTools {display:flex; gap:4px}
+        #geoTools button {flex:auto;height:28px;font-size:11px}
+        #geoDelete {max-width:30px}
       </style>
       <div class="mx-wrap">
         <div class="mx-panel" id="mxPanel" role="dialog" aria-label="Панель сбора организаций">
@@ -907,10 +869,21 @@
               <div class="mx-card"><span class="mx-num" id="snapshots">0</span><span class="mx-label">фиксаций</span></div>
             </div>
             <button type="button" class="mx-main-btn" id="fix">Зафиксировать</button>
-            <button type="button" class="mx-small-btn" hidden id="coverage" style="width:100%;margin-top:6px" title="Контур сохраняется при фиксации после конца списка. Показать или скрыть границы текущего поиска">
+            <button type="button" class="mx-small-btn" hidden id="coverage" style="width:100%;margin-top:6px" title="«Зафиксировать» сохраняет текущие границы карты независимо от прокрутки списка. Показать или скрыть границы текущего поиска">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
               Контуры сбора<i aria-hidden="true"></i>
             </button>
+            <section id="geoPanel" hidden aria-label="Граница территории">
+              <button type="button" class="mx-small-btn" id="geoLoad">Загрузить границу</button>
+              <div id="geoInfo" hidden>
+                <strong id="geoName"></strong><span id="geoMeta"></span>
+                <div id="geoTools">
+                  <button type="button" class="mx-small-btn" id="geoFit" title="Открыть карту в границах слоя с перезагрузкой">К границе</button>
+                  <button type="button" class="mx-small-btn" id="geoToggle">Скрыть</button>
+                  <button type="button" class="mx-small-btn" id="geoDelete" title="Удалить границу" aria-label="Удалить границу">×</button>
+                </div>
+              </div>
+            </section>
             <div class="mx-actions">
               <button type="button" class="mx-small-btn" id="xlsx">Скачать XLSX</button>
               <button type="button" class="mx-small-btn" id="reset">Сбросить</button>
@@ -959,8 +932,10 @@
     };
 
     if (getCollector()?.source === "yandex" && globalThis.createMapsCoverage) {
+      const drawBoundary = globalThis.createMapsBoundary?.(shadow.getElementById("geoPanel"),setStatus,
+        () => constrainHostToViewport(host).catch(() => {}));
       coverage = globalThis.createMapsCoverage(shadow.getElementById("coverage"),
-        prefs.showCoverage !== false, savePrefs, () => session);
+        prefs.showCoverage !== false, savePrefs, () => session, drawBoundary);
     }
     bindDrag(host, els.dragHandle);
     bindDrag(host, els.miniBar);
@@ -1000,7 +975,7 @@
   function installAutoPreview() {
     if (coverage) {
       // Ignore tile churn. Only result DOM changes affect the Yandex preview.
-      const results = ".search-list-view,.add-business-view,a[href*='/maps/org/']";
+      const results = ".search-list-view,a[href*='/maps/org/']";
       const observer = new MutationObserver(records => {
         for (const change of records) {
           const target = change.target;
@@ -1039,6 +1014,12 @@
       applyStoredSession(changes[STORAGE_KEY].newValue);
       coverage?.update();
       updateStats();
+    }
+    const head=changes[log.HEAD]?.newValue;
+    if (head?.seq && (head.id!==session.id || head.seq>(session.seq || 0))) {
+      if (!accept(changes[log.key(head.id,head.seq)]?.newValue)) {
+        loadSession().then(()=>{coverage?.update();updateStats();}).catch(()=>setStatus("Обновите страницу для синхронизации"));
+      }
     }
     if (changes[ENRICHMENT_JOB_KEY]?.newValue?.status === "idle") {
       setStatus("Досбор синхронизирован: очередь пуста");
@@ -1084,4 +1065,3 @@
     setStatus("готово");
   })();
 })();
-

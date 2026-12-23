@@ -688,10 +688,10 @@
       }
       setStatus("\u0421обираю XLSX\u2026");
       const [storage, response] = await Promise.all([
-        api.storage.local.get(SESSION_KEY),
+        MapsSessionLog.read(),
         send("ENRICHMENT_GET_RESULTS")
       ]);
-      const session = storage?.[SESSION_KEY] || {};
+      const session = storage || {};
       const results = response.results || {};
       const objects = Object.entries(session.objects || {}).map(([objectKey, base]) => {
         const detail = results[objectKey] || {};
@@ -815,7 +815,7 @@
     $("btnExport").addEventListener("click", exportWorkbook);
     api.storage.onChanged.addListener((changes, area) => {
       if (area === "local" && changes[THEME_KEY]?.newValue) applyTheme(changes[THEME_KEY].newValue);
-      if (!document.hidden && area === "local" && (changes[JOB_KEY] || changes[RESULTS_KEY] || changes[SESSION_KEY])) {
+      if (!document.hidden && area === "local" && (changes[JOB_KEY] || changes[RESULTS_KEY] || changes[SESSION_KEY] || changes[MapsSessionLog.HEAD])) {
         clearTimeout(refreshTimer);
         refreshTimer = setTimeout(refresh, 100);
       }

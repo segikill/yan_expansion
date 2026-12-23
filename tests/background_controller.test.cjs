@@ -398,6 +398,7 @@ async function waitForJob(status) {
   const links = Array.from({ length: 9 }, (_, row) => ({
     row, url: `https://yandex.ru/maps/org/test/${1234567890 + row}/`
   }));
+  const startWindows = windowCreates.length;
   const batched = await message({
     type: "ENRICHMENT_START",
     area: { left: 0, top: 0, width: 1920, height: 1080 },
@@ -408,6 +409,13 @@ async function waitForJob(status) {
   }, dashboard);
   assert.equal(batched.ok, true);
   assert.equal(batched.layout_error, "");
+  const workWindows = windowCreates.slice(startWindows, startWindows + 3);
+  assert.equal(new Set(workWindows.map(w => w.left)).size, 3);
+  for (const w of workWindows) {
+    assert.equal(w.width, 800);
+    assert.equal(w.height, 700);
+    assert.ok(w.left >= 0 && w.left + w.width <= 1920 && w.top >= 0 && w.top + w.height <= 1080);
+  }
   assert.equal(storage[JOB_KEY].workers.length, 12);
   assert.equal(batched.layout.working_window_ids.length, 3);
   assert.equal(storage[JOB_KEY].totals.total, 9);
@@ -450,12 +458,15 @@ async function waitForJob(status) {
   assert.deepEqual(reopened.layout.working_window_ids, batched.layout.working_window_ids);
   assert.equal((await message({ type: "ENRICHMENT_STOP" })).ok, true);
   assert.equal(batched.layout.working_window_ids.every((id) => removedWindows.includes(id)), true);
+  const compactStart = windowCreates.length;
   const compact = await message({
     type: "ENRICHMENT_RESUME", source: "xlsx",
     area: { left: 0, top: 0, width: 400, height: 250 }
   }, dashboard);
   assert.equal(compact.ok, true);
   assert.equal(compact.layout_error, "");
+  assert.equal(windowCreates[compactStart].width, 400);
+  assert.equal(windowCreates[compactStart].height, 250);
   assert.equal(compact.layout.working_window_ids.length, 1);
   const activeTab = tabs.get(storage[JOB_KEY].workers.find(({ tab_id }) => Number.isInteger(tab_id)).tab_id);
   assert.equal(activeTab.windowId, compact.layout.working_window_ids[0]);

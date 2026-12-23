@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.14.0"
+  [string]$Version = "1.15.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -8,7 +8,7 @@ $releaseRoot = Join-Path $projectRoot "release"
 $tempBase = [System.IO.Path]::GetTempPath()
 $buildRoot = Join-Path $tempBase "maps-export-overlay-cws-build-$Version"
 $stageRoot = Join-Path $buildRoot "extension"
-$zipPath = Join-Path $releaseRoot "maps-export-overlay-$Version-private.zip"
+$zipPath = Join-Path $releaseRoot "maps-export-overlay-$Version.zip"
 
 $releaseFull = [System.IO.Path]::GetFullPath($releaseRoot).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
 $tempBaseFull = [System.IO.Path]::GetFullPath($tempBase).TrimEnd([System.IO.Path]::DirectorySeparatorChar)
@@ -47,6 +47,14 @@ $files = @(
   "background.js",
   "content.js",
   "coverage.js",
+  "geo/boundary.js",
+  "geo/import-worker.js",
+  "geo/import.html",
+  "geo/import.js",
+  "geo/proj4.js",
+  "geo/sql-wasm-browser.js",
+  "geo/sql-wasm-browser.wasm",
+  "session_log.js",
   "overlay.js",
   "google_content.js",
   "travel_parser.js",

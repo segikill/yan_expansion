@@ -34,8 +34,7 @@ function emptySession() {
 }
 
 async function loadSession() {
-  const obj = await chrome.storage.local.get(STORAGE_KEY);
-  const s = obj?.[STORAGE_KEY];
+  const s = await MapsSessionLog.read();
   if (s && typeof s === "object") {
     return {
       ...emptySession(),
@@ -46,7 +45,6 @@ async function loadSession() {
     };
   }
   const fresh = emptySession();
-  await chrome.storage.local.set({ [STORAGE_KEY]: fresh });
   return fresh;
 }
 
@@ -88,10 +86,10 @@ async function ensureScripts(tab, source) {
   if (await ping(tab.id)) return true;
 
   const files = source === "google"
-    ? ["xlsx.full.min.js", "google_content.js", "overlay.js"]
+    ? ["xlsx.full.min.js", "google_content.js", "session_log.js", "overlay.js"]
     : source === "travel"
-      ? ["xlsx.full.min.js", "travel_parser.js", "travel_content.js", "overlay.js"]
-      : ["xlsx.full.min.js", "yandex_coordinates.js", "content.js", "coverage.js", "overlay.js"];
+      ? ["xlsx.full.min.js", "travel_parser.js", "travel_content.js", "session_log.js", "overlay.js"]
+      : ["xlsx.full.min.js", "yandex_coordinates.js", "content.js", "geo/boundary.js", "coverage.js", "session_log.js", "overlay.js"];
 
   try {
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files });
@@ -209,7 +207,8 @@ async function clearSession() {
     return;
   }
   const fresh = emptySession();
-  await chrome.storage.local.set({ [STORAGE_KEY]: fresh });
+  const reset=await chrome.runtime.sendMessage({type:"SESSION_RESET",fresh});
+  if(!reset?.ok)return setStatus("Ошибка сброса сессии");
   setStatus("Основная сессия и досбор сброшены.");
   await refreshSource();
 }

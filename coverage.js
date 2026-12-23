@@ -8,43 +8,73 @@
     return {x,y};
   }
 
-  // Count each organization's current point once across all completed views of this search.
-  function counter(session) {
-    const ids = new Set(session.snapshots.map(s => s.snapshot_id));
-    if (!ids.size) return () => 0;
-    const points = new Map(), counts = new Map();
-    for (const row of Object.values(session.objects)) {
-      if (row.source !== "yandex" || !row.org_id || !row.snapshot_ids?.some?.(id => ids.has(id))) continue;
-      const {lat,lon} = row;
-      if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat)>=90 ||
-          Math.abs(lon)>180 || (!lat && !lon)) continue;
-      points.set(String(row.org_id),project(lon,lat));
+  // One projected point per organization. Cache only counts for visible
+  // rectangles and adjust them when a new batch moves or adds a point.
+  function spatialIndex(session, scope) {
+    const ids=new Set(), zones=new Map(), points=new Map(), counts=new Map();
+    function addZone(s) {
+      const area=s?.coverage;
+      if(s?.source!=="yandex" || !area || normalizeScope(area.scope)!==scope) return;
+      const b=area.bounds;
+      if(!Array.isArray(b)||b.length!==4||!b.every(Number.isFinite)||b[0]>=b[2]||b[1]>=b[3])return;
+      ids.add(s.snapshot_id);
+      zones.set(b.join(","),b);
     }
-    const sorted = Array.from(points.values()).sort((a,b) => a.x-b.x);
-    return (id,[west,north,east,south]) => {
-      if (counts.has(id)) return counts.get(id);
-      let count = 0;
-      const mid = (west+east)/2;
-      // Skip longitudes outside the visible zone, except across the date line.
-      const wrap = west < 0 || east > 1;
-      let lo = 0, hi = sorted.length;
-      while (!wrap && lo < hi) {
-        const i = (lo+hi) >>> 1;
-        if (sorted[i].x < west) lo = i+1;
-        else hi = i;
+    function inside(p,b) {
+      if(!p||p.y<b[1]||p.y>b[3])return 0;
+      const x=p.x+Math.round((b[0]+b[2])*.5-p.x);
+      return +(x>=b[0]&&x<=b[2]);
+    }
+    let sorted;
+    function put(row) {
+      if(row?.source!=="yandex"||!row.org_id)return;
+      const id=String(row.org_id), old=points.get(id);
+      if(!old && !row.snapshot_ids?.some?.(s=>ids.has(s)))return;
+      const lat=Number(row.lat), lon=Number(row.lon);
+      if(!String(row.lat??"").trim()||!String(row.lon??"").trim()||
+         !(Math.abs(lat)<90 && Math.abs(lon)<=180) || (!lat&&!lon))return;
+      if(old?.lat===lat && old.lon===lon)return;
+      const p={...project(lon,lat),lat,lon};
+      points.set(id,p);
+      sorted=null;
+      for(const [key,n] of counts) {
+        const bounds=zones.get(key);
+        const delta=inside(p,bounds)-inside(old,bounds);
+        if(delta)counts.set(key,n+delta);
       }
-      for (let i=lo; i<sorted.length; i++) {
-        const {x,y} = sorted[i];
-        if (!wrap && x>east) break;
-        const u = x + Math.round(mid-x);
-        if (u>=west && u<=east && y>=north && y<=south) count++;
+    }
+    for(const snap of session.snapshots)addZone(snap);
+    if(ids.size)for(const obj of Object.values(session.objects)) put(obj);
+    function count(key,b) {
+      if(counts.has(key))return counts.get(key);
+      // A single new zone needs one linear pass. Sort only on a cold load.
+      let n=0;
+      if(!sorted && counts.size===0 && zones.size>8)
+        sorted=Array.from(points.values()).sort((a,b)=>a.x-b.x);
+      if(sorted && b[0]>0 && b[2]<1) {
+        let lo=0, hi=sorted.length;
+        while(lo<hi){
+          const mid=(lo+hi)>>>1;
+          if(sorted[mid].x<b[0])lo=mid+1; else hi=mid;
+        }
+        for(let i=lo;i<sorted.length && sorted[i].x<=b[2];i++)
+          if(sorted[i].y>=b[1] && sorted[i].y<=b[3])n++;
+      } else {
+        for(const p of points.values())n+=inside(p,b);
       }
-      counts.set(id,count);
-      return count;
-    };
+      counts.set(key,n);
+      return n;
+    }
+    function update(batch) {
+      if(batch.snapshot) {
+        addZone(batch.snapshot);
+        for(const row of batch.rows)put(session.objects[row.object_key]);
+      } else if(batch.objectKey)put(session.objects[batch.objectKey]);
+    }
+    return {zones,count,update};
   }
 
-  function label(fragment, used, count, r, left, top, right, bottom) {
+  function label(labels, used, count, r, left, top, right, bottom) {
     const text = String(count);
     const w = Math.max(24,14+text.length*8), h = 20;
     const minX = Math.max(0,left), maxX = Math.min(r.width,right);
@@ -74,11 +104,7 @@
       if (overlap) continue;
       if (!used.has(band)) used.set(band,[]);
       used.get(band).push({x,y,w});
-      const tag = document.createElement("span");
-      tag.textContent = text;
-      tag.style.cssText = "position:absolute;z-index:1;box-sizing:border-box;background:#104da9;color:white;font:700 12px/18px system-ui;font-variant-numeric:tabular-nums;text-align:center;border:1px solid white;border-radius:7px;box-shadow:0 1px 3px #07204442;pointer-events:none;";
-      Object.assign(tag.style,{left:x+"px",top:y+"px",width:w+"px",height:h+"px"});
-      fragment.append(tag);
+      labels.push({x,y,w,h,text});
       return;
     }
   }
@@ -105,36 +131,34 @@
     if (!(Math.abs(lon) <= 180 && Math.abs(lat) < 85.09 && r?.width > 0 && r.height > 0)) return;
     const {x,y} = project(lon,lat);
     const scale = 256 * 2 ** z;
-    const dx = r.width / (2*scale), dy = r.height / (2*scale);
     const scope = normalizeScope(JSON.stringify([url.pathname.split("/search/")[1] || p.get("text") || "",
       p.get("filter"),p.get("filters"),p.get("type"),p.get("mode")]));
-    const bounds = [x-dx,y-dy,x+dx,y+dy];
-    return {r,scale,x,y,lon,lat,z,bounds,scope,key:JSON.stringify([bounds,scope])};
+    return {r,scale,x,y,lon,lat,z,scope};
   }
 
-  function endOfList() {
-    const list = document.querySelector(".search-list-view");
-    const end = list?.querySelector(".add-business-view");
-    if (!end || !end.getClientRects().length || getComputedStyle(end).visibility === "hidden" ||
-        list.querySelector('[aria-busy="true"], [role="progressbar"]') ||
-        !/добавьте организацию или объект,?\s*если не нашли их на карте/i.test(end.textContent.replace(/\s+/g," "))) return;
-    return end;
-  }
-
-  globalThis.createMapsCoverage = (button, enabled, save, getSession) => {
-    const layer = document.createElement("div");
+  globalThis.createMapsCoverage = (button, enabled, save, getSession, drawBoundary) => {
+    const layer = document.createElement("canvas");
+    layer.addEventListener("contextrestored",()=>{painted=null;schedule(0);});
     layer.id = "maps-export-coverage";
     layer.setAttribute("aria-hidden","true");
     layer.style.cssText = "position:fixed;overflow:hidden;pointer-events:none;z-index:1000;contain:strict;";
     document.documentElement.append(layer);
-    const root = layer.attachShadow({mode:"open"});
-    let lastKey, lastEnd, stableAt = 0, painted, lastSnapshots;
-    let moving = false, countInside, countScope, zones;
-    // A previous list may stay mounted after a pan, including its footer.
-    const origins = new WeakMap();
-    let changedAt = 0, recentSearch, failedKey;
-    // Yandex can reuse both the list and its footer when the result IDs stay identical.
-    // Observe only completion metadata. No extra requests or response bodies.
+    const display = layer.getContext("2d");
+    let raster;
+    function blit(v,d) {
+      const {r,x,y,scale}=v;
+      const ratio=scale/raster.scale;
+      const left=r.width/2+(raster.x-x)*scale-raster.width*ratio/2;
+      const top=r.height/2+(raster.y-y)*scale-raster.height*ratio/2;
+      const w=raster.width*ratio,h=raster.height*ratio;
+      if(left>.01 || top>.01 || left+w<r.width-.01 || top+h<r.height-.01 ||
+          ratio>1.45 || ratio<.65)return false;
+      display.setTransform(d,0,0,d,0,0);
+      display.clearRect(0,0,r.width,r.height);
+      display.drawImage(raster.canvas,left,top,w,h);
+      return true;
+    }
+    let painted, lastSnapshots, moving = false, index, countScope;
     let pending, frame, watchedMap, deadline = 0;
     function schedule(delay=80) {
       clearTimeout(pending);
@@ -147,17 +171,6 @@
       }, Math.min(delay, Math.max(0,deadline-now)));
     }
     const resize = new ResizeObserver(() => schedule());
-    const searches = new PerformanceObserver(batch => {
-      for (const entry of batch.getEntries()) {
-        if (!entry.name.startsWith(location.origin + "/maps/api/search?")) continue;
-        const params = new URL(entry.name).searchParams;
-        if (Number(params.get("skip")) > 0) continue;
-        schedule();
-        recentSearch = {ok:entry.responseStatus === 200,start:entry.startTime, finish:entry.responseEnd,
-          ll:params.get("ll"), z:params.get("z")};
-      }
-    });
-    searches.observe({type:"resource"});
     function tick() {
       const map = document.querySelector(".map-container");
       if (map !== watchedMap) {
@@ -165,92 +178,249 @@
         watchedMap = map;
         if (map) resize.observe(map);
       }
-      const v = view(), end = endOfList();
-      if (lastKey !== v?.key) changedAt = performance.now();
-      if (lastKey !== v?.key || end !== lastEnd) {
-        if (end && v && !origins.has(end)) origins.set(end, v.key);
-        lastKey = v?.key;
-        lastEnd = end;
-        stableAt = performance.now();
+      if (!motion) paint(view());
+    }
+    function paint(v) {
+      drawBoundary?.(v);
+      const hide = !enabled || !v;
+      if (layer.hidden !== hide) layer.hidden = hide;
+      if (layer.hidden) { raster=null;painted=null;return; }
+      const {r:viewport,scale,x,y,scope} = v;
+      const session = getSession(), list = session.snapshots;
+      const d = Math.min(2,window.devicePixelRatio || 1);
+      const key = [scope,x,y,scale,viewport.left,viewport.top,viewport.width,viewport.height,d,!!motion].join("|");
+      if (painted === key && list === lastSnapshots) return;
+      if (!index || countScope!==scope || list!==lastSnapshots) {
+        raster=null;
+        index=spatialIndex(session,scope);
+        countScope=scope;
       }
 
-      if (v && recentSearch) {
-        const {start,finish,ll,z} = recentSearch;
-        const [lon,lat] = ll?.split(",").map(Number) || [];
-        if (start >= changedAt - 1300 && finish >= changedAt - 500 &&
-            ll && Math.abs(lon-v.lon)<0.00001 && Math.abs(lat-v.lat)<0.00001 &&
-            z && Math.abs(Number(z)-v.z)<0.05) {
-          failedKey = recentSearch.ok ? undefined : v.key;
-          if (end && recentSearch.ok) origins.set(end,v.key);
-          stableAt = performance.now();
-          recentSearch = null;
-        }
-      }
-      if (recentSearch && performance.now()-recentSearch.finish > 1000) recentSearch = null;
-      const hide = !enabled || !v || moving;
-      if (layer.hidden !== hide) layer.hidden = hide;
-      if (layer.hidden) return;
-      const {r,scale,x,y,scope} = v;
-      const session = getSession(), list = session.snapshots;
-      const key = v.key + "/" + r.left + "/" + r.top + "/" + scale;
-      if (painted === key && list === lastSnapshots) return;
-      if (!countInside || countScope !== scope || list !== lastSnapshots) {
-        zones = list.filter(s => s.source === "yandex" && normalizeScope(s.coverage?.scope) === scope);
-        countInside = counter({snapshots:zones,objects:session.objects});
-        countScope = scope;
-      }
-      painted = key;
       lastSnapshots = list;
-      Object.assign(layer.style,{left:r.left+"px",top:r.top+"px",width:r.width+"px",height:r.height+"px"});
-      const used = new Map(), seen = new Set(), fragment = document.createDocumentFragment();
-      for (const snap of zones) {
-        const zone = snap.coverage;
-        if (!Array.isArray(zone.bounds) ||
-            zone.bounds.length !== 4 || !zone.bounds.every(Number.isFinite)) continue;
-        const [w,n,e,s] = zone.bounds;
+      const widthPx=Math.round(viewport.width*d), heightPx=Math.round(viewport.height*d);
+      if (layer.width!==widthPx) layer.width=widthPx;
+      if (layer.height!==heightPx) layer.height=heightPx;
+      Object.assign(layer.style,{left:viewport.left+"px",top:viewport.top+"px",width:viewport.width+"px",height:viewport.height+"px"});
+      // Reuse a padded bitmap while dragging, including the newly exposed strip.
+      // Rebuild at the exact settled scale so strokes and text stay sharp.
+      const padded=index.zones.size>=80 && widthPx*heightPx<9000000;
+      if(padded && motion && raster && raster.d===d && blit(v,d)) {
+        painted=key;
+        return;
+      }
+      let ctx=display, r=viewport;
+      if(padded){
+        const pad=Math.min(192,Math.ceil(Math.min(viewport.width,viewport.height)*.24));
+        r={width:viewport.width+pad*2,height:viewport.height+pad*2};
+        const canvas=raster?.canvas || document.createElement("canvas");
+        if(canvas.width!==Math.ceil(d*r.width))canvas.width=Math.ceil(d*r.width);
+        if(canvas.height!==Math.ceil(d*r.height))canvas.height=Math.ceil(d*r.height);
+        ctx=canvas.getContext("2d");
+        raster={canvas,x,y,scale,d,width:r.width,height:r.height};
+      } else raster=null;
+      ctx.setTransform(d,0,0,d,0,0);
+      ctx.clearRect(0,0,r.width,r.height);
+      const used = new Map(), labels = [];
+      ctx.beginPath();
+      const budget=Math.max(12,Math.floor(r.width*r.height/13800));
+      let visible=0;
+      const cells=new Set();
+      for (const [id,bounds] of index.zones) {
+        const [w,n,e,s] = bounds;
         const shift = Math.round(x-(w+e)/2);
         const left = r.width/2+(w+shift-x)*scale, top = r.height/2+(n-y)*scale;
         const width = (e-w)*scale, height = (s-n)*scale;
         if (left < -1 && top < -1 && left+width > r.width+1 && top+height > r.height+1) continue;
         if (left > r.width || top > r.height || left+width < 0 || top+height < 0) continue;
-        const id = zone.bounds.join(",");
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const box = document.createElement("div");
-        box.style.cssText = "position:absolute;box-sizing:border-box;border:2px solid #1472e6;box-shadow:inset 0 0 0 1px #fff9;pointer-events:none;";
-        Object.assign(box.style,{left:left+"px",top:top+"px",width:width+"px",height:height+"px"});
-        fragment.append(box);
-        label(fragment,used,countInside(id,zone.bounds),r,left,top,left+width,top+height);
+        // Clip each edge separately. Huge rectangles at high zoom can overflow
+        // the rasterizer; clipping the rectangle itself would add false edges.
+        visible++;
+        const right=left+width,bottom=top+height;
+        const x1=Math.max(-2,left),x2=Math.min(r.width+2,right);
+        const y1=Math.max(-2,top),y2=Math.min(r.height+2,bottom);
+        if(left>=-1){ctx.moveTo(left,y1);ctx.lineTo(left,y2);}
+        if(right<=r.width+1){ctx.moveTo(right,y1);ctx.lineTo(right,y2);}
+        if(top>=-1){ctx.moveTo(x1,top);ctx.lineTo(x2,top);}
+        if(bottom<=r.height+1){ctx.moveTo(x1,bottom);ctx.lineTo(x2,bottom);}
+        if(index.zones.size>budget){
+          if(labels.length>=budget || width<22 || height<16)continue;
+          const cell=Math.floor((x1+x2)/210)+":"+Math.floor((y1+y2)/140);
+          if(cells.has(cell))continue;
+          cells.add(cell);
+        }
+        label(labels,used,index.count(id,bounds),r,left,top,right,bottom);
       }
-      if (root.childNodes.length || fragment.childNodes.length) root.replaceChildren(fragment);
+      if(visible<90) {
+        ctx.lineWidth=4;
+        ctx.strokeStyle="rgba(255,255,255,.8)";
+        ctx.stroke();
+      }
+      ctx.lineWidth=visible>=180 ? 1 : visible>=90 ? 1.5 : 2;
+      ctx.strokeStyle=visible>=180 ? "rgba(10,102,208,.54)" : "#1472e6";
+      ctx.stroke();
+      ctx.font="700 12px system-ui";
+      ctx.textAlign="center";
+      ctx.textBaseline="middle";
+      ctx.lineWidth=1;
+      ctx.strokeStyle="white";
+      for (const {x,y,w,h,text} of labels) {
+        ctx.beginPath();
+        ctx.roundRect(x+.5,y+.5,w-1,h-1,7);
+        ctx.fillStyle="#104da9";
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle="white";
+        ctx.fillText(text,x+w/2,y+h/2);
+      }
+      if(padded)blit(v,d);
+      painted=key;
     }
     function syncButton() {
       button.setAttribute("aria-pressed",String(enabled));
       button.setAttribute("aria-label",enabled ? "Скрыть контуры" : "Показать контуры");
     }
-    function update() {
+    function update(batch) {
       painted = null;
-      countInside = null;
-      lastSnapshots = zones = null;
+      raster=null;
+      if(batch && index && lastSnapshots===getSession().snapshots) index.update(batch);
+      else index=lastSnapshots=null;
       schedule(35);
     }
     button.hidden = false;
     button.addEventListener("click", () => {
       enabled = !enabled;
       syncButton();
-      tick();
+      paint(motion?.pose || view());
       save({showCoverage:enabled});
     });
-    document.addEventListener("pointerdown", ev => {
-      if (ev.target.closest?.(".map-container")) { moving = true; layer.hidden = true; }
-    },true);
-    function release() {
-      if (moving) { moving = false; stableAt = performance.now(); schedule(180); }
+    // The URL lags the camera. Track two well-separated map markers while the
+    // gesture is active, then reconcile once with the final ll/z. No idle loop.
+    let motion=null, animation=0, finishTimer;
+    function point(node) {
+      if (!node.isConnected) return null;
+      const t=node.style.transform;
+      if (!t || t==="none") return null;
+      try {
+        const m=new DOMMatrixReadOnly(t);
+        return {x:m.m41,y:m.m42};
+      } catch { return null; }
     }
-    for (const name of ["pointerup","pointercancel","blur"]) window.addEventListener(name, release,true);
-    document.addEventListener("wheel", ev => {
-      if (ev.target.closest?.(".map-container")) { stableAt = performance.now(); layer.hidden = true; schedule(200); }
+    function anchors() {
+      const nodes=watchedMap?.querySelectorAll('ymaps[class$="--marker"]') || [];
+      const samples=[];
+      for (let i=0;i<Math.min(nodes.length,32);i++) {
+        const p=point(nodes[i]);
+        if (p) samples.push({...p,node:nodes[i]});
+      }
+      let a=samples[0], b, distance=0;
+      for (let i=0;i<samples.length;i++) for(let j=i+1;j<samples.length;j++) {
+        const u=samples[i],v=samples[j];
+        const d=(u.x-v.x)**2+(u.y-v.y)**2;
+        if(d>distance){distance=d;a=u;b=v;}
+      }
+      return {a,b,distance:Math.sqrt(distance)};
+    }
+    const markerUpdates=new MutationObserver(()=>{ if(motion && !animation) animation=requestAnimationFrame(animate); });
+    function begin() {
+      if (motion) return motion;
+      const base=view();
+      if (!base) return;
+      motion={base,pose:base,...anchors(),panX:0,panY:0,factor:1,target:1,
+        cx:base.r.width/2,cy:base.r.height/2,changed:false};
+      for(const p of [motion.a,motion.b]) if(p)markerUpdates.observe(p.node,{attributes:true,attributeFilter:["style"]});
+      return motion;
+    }
+    function finish() {
+      if (moving) return;
+      clearTimeout(finishTimer);
+      cancelAnimationFrame(animation);
+      animation=0;
+      markerUpdates.disconnect();
+      motion=null;
+      tick();
+    }
+    function wake() {
+      clearTimeout(finishTimer);
+      if (!moving) finishTimer=setTimeout(finish,420);
+      if (!animation) animation=requestAnimationFrame(animate);
+    }
+    function animate() {
+      animation=0;
+      const m=motion;
+      if(!m || document.hidden)return;
+      const {base,a,b,distance}=m;
+      const {r}=base;
+      const u=a && point(a.node), v=b && point(b.node);
+      let dx=m.panX,dy=m.panY, factor=m.factor;
+      const zoom=m.target!==1 || m.zoom;
+      if (u && v && distance>=40) {
+        const ratio=Math.hypot(u.x-v.x,u.y-v.y)/distance;
+        if (ratio>0 && zoom && Math.abs(ratio-1)*distance>1.5) m.zoom=true;
+        if (m.zoom) factor=ratio || 1;
+      } else if (zoom) {
+        factor+=(m.target-factor)*.36;
+        if (Math.abs(factor-m.target)<.001) factor=m.target;
+      }
+      if (u && (u.x!==a.x || u.y!==a.y || m.changed || m.zoom)) {
+        m.changed=true;
+        dx=u.x-r.width/2-(a.x-r.width/2)*factor;
+        dy=u.y-r.height/2-(a.y-r.height/2)*factor;
+      } else if (zoom) {
+        dx+=(m.cx-r.width/2)*(1-factor);
+        dy+=(m.cy-r.height/2)*(1-factor);
+      }
+      m.factor=factor;
+      const scale=base.scale*factor;
+      const pose={...base,scale,x:base.x-dx/scale,y:base.y-dy/scale};
+      if (pose.x!==m.pose.x || pose.y!==m.pose.y || scale!==m.pose.scale) {
+        m.pose=pose;
+        paint(pose);
+      }
+      if (!moving || (zoom && factor!==m.target && !m.zoom)) animation=requestAnimationFrame(animate);
+    }
+    function onMap(ev) { return ev.target.closest?.(".map-container"); }
+    document.addEventListener("pointerdown",ev=>{
+      if(!onMap(ev) || ev.button!==0 || !ev.isPrimary)return;
+      if(motion)finish();
+      const m=begin();
+      if(!m)return;
+      moving=true;
+      m.startX=ev.clientX;m.startY=ev.clientY;
+      m.pointer=ev.pointerId;
+    },true);
+    window.addEventListener("pointermove",ev=>{
+      if(!moving || motion?.pointer!==ev.pointerId)return;
+      motion.panX=ev.clientX-motion.startX;
+      motion.panY=ev.clientY-motion.startY;
+      wake();
+    },{capture:true,passive:true});
+    function release(ev) {
+      if (ev.type==="blur" && ev.target!==window) return;
+      if (!moving || (ev.pointerId!=null && motion?.pointer!==ev.pointerId))return;
+      moving=false;
+      wake();
+    }
+    for(const name of ["pointerup","pointercancel","blur"])window.addEventListener(name,release,true);
+    document.addEventListener("wheel",ev=>{
+      if(!onMap(ev) || !ev.deltaY)return;
+      const m=begin();
+      if(!m)return;
+      m.cx=ev.clientX-m.base.r.left;
+      m.cy=ev.clientY-m.base.r.top;
+      // Approximate wheel motion only if the page has no usable marker pair.
+      const delta=ev.deltaMode===0?ev.deltaY:Math.sign(ev.deltaY)*120;
+      m.target=Math.min(16,Math.max(1/16,m.target*2**(-Math.max(-1,Math.min(1,delta/600)))));
+      wake();
     },{passive:true,capture:true});
+    document.addEventListener("dblclick",ev=>{
+      if (!onMap(ev))return;
+      const m=begin();
+      if(!m)return;
+      m.cx=ev.clientX-m.base.r.left;m.cy=ev.clientY-m.base.r.top;m.target=2;
+      wake();
+    },true);
+
+
     const navigate = () => schedule(110);
     window.navigation?.addEventListener("currententrychange",navigate);
     for (const event of ["resize","pageshow","popstate","hashchange"]) window.addEventListener(event,navigate);
@@ -260,28 +430,17 @@
     return {
       update,
       changed: navigate,
-      async settle() {
-        tick();
-        const delay = 660 - (performance.now() - stableAt);
-        if (lastEnd && delay > 0) await new Promise(resolve => setTimeout(resolve,delay));
-      },
-      capture(rows) {
-        tick();
+      capture() {
+        // Freeze the viewport before reading cards. The results footer may
+        // be virtualized, reused or missing even after the last result.
         const v = view();
-        if (v && failedKey === v.key) return {hint:"Ошибка поиска · без контура"};
-        if (!lastEnd) return {hint:"Без контура · список не завершён"};
-        if (v && origins.get(lastEnd) !== v.key) return {hint:"Обновите поиск в этой области"};
-        if (!v || moving || performance.now()-stableAt < 650)
-          return {hint:"Проверьте вид и выдачу"};
-        const list = lastEnd.closest(".search-list-view");
-        const ids = new Set(rows.map(r => String(r.org_id)));
-        const links = [...list.querySelectorAll('a[href*="/maps/org/"]')];
-        const expected = links.map(a => a.pathname.match(/\/maps\/org\/(?:[^/]+\/)?(\d{5,})(?:\/|$)/)?.[1]).filter(Boolean);
-        if (!expected.length || expected.some(id => !ids.has(id))) return {hint:"Не все карточки"};
-        return {zone:{scope:v.scope,bounds:v.bounds}};
+        if (!v) return {hint:"Без контура · не определены границы карты"};
+        const {base,pose} = motion || {};
+        const {x,y,scale} = base && base.scope === v.scope && base.x === v.x &&
+          base.y === v.y && base.scale === v.scale ? pose : v;
+        const dx = v.r.width / (2*scale), dy = v.r.height / (2*scale);
+        return {zone:{scope:v.scope,bounds:[x-dx,y-dy,x+dx,y+dy]}};
       }
     };
   };
 })();
-
-
