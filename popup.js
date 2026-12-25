@@ -1,5 +1,3 @@
-const STORAGE_KEY = "maps_export_session_v2";
-
 const $ = (id) => document.getElementById(id);
 
 function setStatus(text) {
@@ -14,32 +12,8 @@ function setBusy(flag) {
   }
 }
 
-function emptySession() {
-  const now = new Date().toISOString();
-  return {
-    id: `session_${Date.now()}`,
-    version: 2,
-    created_at: now,
-    updated_at: now,
-    objects: {},
-    snapshots: [],
-    observations: []
-  };
-}
-
 async function loadSession() {
-  const s = await MapsSessionLog.read();
-  if (s && typeof s === "object") {
-    return {
-      ...emptySession(),
-      ...s,
-      objects: s.objects || {},
-      snapshots: Array.isArray(s.snapshots) ? s.snapshots : [],
-      observations: Array.isArray(s.observations) ? s.observations : []
-    };
-  }
-  const fresh = emptySession();
-  return fresh;
+  return MapsSessionLog.restoreSession(await MapsSessionLog.read());
 }
 
 function detectDomain(url) {
@@ -153,7 +127,7 @@ async function clearSession() {
     setStatus(resetResponse?.error || "Не удалось сбросить досбор.");
     return;
   }
-  const fresh = emptySession();
+  const fresh = MapsSessionLog.emptySession();
   const reset=await chrome.runtime.sendMessage({type:"SESSION_RESET",fresh});
   if(!reset?.ok)return setStatus("Ошибка сброса сессии");
   setStatus("Сбор и досбор по карте сброшены.");

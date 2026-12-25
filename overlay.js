@@ -8,7 +8,7 @@
   const THEME_KEY = "maps_export_ui_theme_v1";
 
   const log = globalThis.MapsSessionLog;
-  let session = emptySession();
+  let session = log.emptySession();
   let lastRows = [];
   let lastSnapshot = null;
   let busy = false;
@@ -28,19 +28,6 @@
 
   function nowIso() {
     return new Date().toISOString();
-  }
-
-  function emptySession() {
-    const now = nowIso();
-    return {
-      id: `session_${Date.now()}`,
-      version: 2,
-      created_at: now,
-      updated_at: now,
-      objects: {},
-      snapshots: [],
-      observations: []
-    };
   }
 
   function getCollector() {
@@ -118,7 +105,7 @@
   async function restoreSession() {
     let state=await log.read();
     if (!state) {
-      const response=await chrome.runtime.sendMessage({type:"SESSION_INIT",fresh:emptySession()});
+      const response=await chrome.runtime.sendMessage({type:"SESSION_INIT",fresh:log.emptySession()});
       if(!response?.ok) throw Error("Не удалось открыть сессию");
       state=await log.read();
     }
@@ -134,17 +121,7 @@
   }
 
   function applyStoredSession(s) {
-    if (s && typeof s === "object" && s.objects && Array.isArray(s.snapshots)) {
-      session = {
-        ...emptySession(),
-        ...s,
-        objects: s.objects || {},
-        snapshots: Array.isArray(s.snapshots) ? s.snapshots : [],
-        observations: Array.isArray(s.observations) ? s.observations : []
-      };
-    } else {
-      session = emptySession();
-    }
+    session = log.restoreSession(s);
     lastSnapshot = session.snapshots[session.snapshots.length - 1] || null;
   }
 
@@ -355,7 +332,7 @@
       api.stopAutoScan?.();
       api.clear?.();
     }
-    const reset=await chrome.runtime.sendMessage({type:"SESSION_RESET",fresh:emptySession()});
+    const reset=await chrome.runtime.sendMessage({type:"SESSION_RESET",fresh:log.emptySession()});
     if(!reset?.ok)return setStatus("Ошибка сброса сессии");
     updateStats();
     setStatus("Сбор и досбор по карте сброшены");

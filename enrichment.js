@@ -368,24 +368,8 @@
     }
   }
 
-  function sheetFromRows(columns, rows) {
-    const aoa = [columns];
-    for (const row of rows) {
-      aoa.push(columns.map((column) => {
-        const value = row[column];
-        if (Array.isArray(value)) return value.join(" | ");
-        if (value && typeof value === "object") return JSON.stringify(value);
-        return value == null ? "" : value;
-      }));
-    }
-    const sheet = XLSX.utils.aoa_to_sheet(aoa);
-    sheet["!cols"] = columns.map((column) => ({ wch: Math.min(Math.max(column.length + 3, 12), 55) }));
-    return sheet;
-  }
-
-  function safeFilePart(value) {
-    return String(value || "session").replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, "_").slice(0, 80);
-  }
+  const { sheetFromRows, safeFilePart, travelOfferFields, cellValue } = MapsSheet;
+  const { validCoordinatePair } = MapsSessionLog;
 
   function publicUrl(value) {
     try {
@@ -502,16 +486,6 @@
     }
   }
 
-  function validCoordinatePair(latValue, lonValue) {
-    const latitude = String(latValue ?? "").trim().replace(",", ".");
-    const longitude = String(lonValue ?? "").trim().replace(",", ".");
-    if (!latitude || !longitude) return null;
-    const lat = Number(latitude);
-    const lon = Number(longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (!lat && !lon)) return null;
-    return { lat, lon };
-  }
-
   async function exportImportedWorkbook() {
     const [storage, response] = await Promise.all([
       api.storage.local.get([IMPORT_KEY, JOB_KEY]),
@@ -591,9 +565,6 @@
           children_ages: params.get("childrenAges"), ...detail.travel_offer
         }}));
       }
-      const coordinates = validCoordinatePair(detail.lat, detail.lon);
-      row["Широта"] = coordinates?.lat;
-      row["Долгота"] = coordinates?.lon;
       const oldLat = sheet[cellAddress(r, latColumn)]?.v;
       const oldLon = sheet[cellAddress(r, lonColumn)]?.v;
       const zeroPair = !isBlank(oldLat) && !isBlank(oldLon) && Number(oldLat) === 0 && Number(oldLon) === 0;
@@ -601,7 +572,7 @@
         ? "неподдерживаемая ссылка" : "нет ссылки";
 
       for (const [name, rawValue] of Object.entries(row)) {
-        const value = Array.isArray(rawValue) ? rawValue.join(" | ") : rawValue;
+        const value = cellValue(rawValue);
         const address = cellAddress(r, columns.get(name));
         const old = sheet[address];
         const isService = name === "Статус досбора" || name === "Ошибка досбора";
@@ -674,20 +645,6 @@
         ? "Детали сохранены · повтор не удался"
         : STATUS_LABELS[detail.status] || detail.status || "не обработано",
       "Ошибка досбора": detail.last_attempt_error || detail.error || ""
-    };
-  }
-
-  function travelOfferFields(base, detail) {
-    const offer = base.travel_offer || detail.travel_offer || {};
-    return {
-      "Цена за ночь, ₽": offer.nightly_price || "",
-      "Номер в предложении": offer.room || "",
-      "Характеристики номеров": detail.category_data?.fields?.room_characteristics || [],
-      "Заезд для цены": offer.checkin || "",
-      "Выезд для цены": offer.checkout || "",
-      "Взрослых для цены": offer.adults || "",
-      "Возраст детей для цены": offer.children_ages || "",
-      "Номеров в поиске": offer.rooms || ""
     };
   }
 

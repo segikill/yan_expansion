@@ -14,20 +14,31 @@
     "url", "scraped_at"
   ];
 
-  function normalizeCoord(v) {
-    const value = String(v ?? "").trim();
-    if (!value) return "";
-    const n = Number(value.replace(",", "."));
-    return Number.isFinite(n) ? n : "";
+  function emptySession() {
+    const now = new Date().toISOString();
+    return { id: `session_${Date.now()}`, version: 2, created_at: now, updated_at: now,
+      objects: {}, snapshots: [], observations: [] };
+  }
+
+  function restoreSession(state) {
+    if (!state || typeof state !== 'object') return emptySession();
+    return { ...emptySession(), ...state, objects: state.objects || {},
+      snapshots: Array.isArray(state.snapshots) ? state.snapshots : [],
+      observations: Array.isArray(state.observations) ? state.observations : [] };
+  }
+
+  function validCoordinatePair(latValue, lonValue) {
+    const latitude = String(latValue ?? "").trim().replace(",", ".");
+    const longitude = String(lonValue ?? "").trim().replace(",", ".");
+    if (!latitude || !longitude) return null;
+    const lat = Number(latitude);
+    const lon = Number(longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (!lat && !lon)) return null;
+    return { lat, lon };
   }
 
   function normalizeCoordinatePair(row) {
-    const lat = normalizeCoord(row?.lat);
-    const lon = normalizeCoord(row?.lon);
-    if (lat === "" || lon === "" || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (!lat && !lon)) {
-      return { lat: "", lon: "" };
-    }
-    return { lat, lon };
+    return validCoordinatePair(row?.lat, row?.lon) || { lat: "", lon: "" };
   }
 
   function mergeObject(oldObj, newObj, snapshot) {
@@ -114,8 +125,8 @@
     // For the background controller only. Follow appended batches without
     // repeatedly replaying the entire history for dashboard progress.
     const head=(await api.storage.local.get(HEAD))[HEAD];
-    if (cached && head?.id===cached.id && head.seq===(cached.seq||0)) return cached;
-    if (cached && head?.id===cached.id && head.seq>(cached.seq||0)) {
+    if (cached && head && head.id===cached.id && head.seq===(cached.seq||0)) return cached;
+    if (cached && head && head.id===cached.id && head.seq>(cached.seq||0)) {
       const session = cached;
       session.observations ||= [];
       if (await applyThrough(session,head.seq)) return session;
@@ -187,5 +198,5 @@
     if(previous?.seq) await api.storage.local.remove(keys(previous));
     return {ok:true};
   }
-  globalThis.MapsSessionLog={normalizeCoordinatePair,HEAD,key,read,current,patch,append,reset,apply};
+  globalThis.MapsSessionLog={emptySession,restoreSession,validCoordinatePair,normalizeCoordinatePair,HEAD,key,read,current,patch,append,reset,apply};
 })();

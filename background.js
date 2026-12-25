@@ -21,13 +21,9 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   const nowIso = () => new Date(Date.now()).toISOString();
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  function validCoordinatePair(latValue, lonValue) {
-    if (String(latValue ?? "").trim() === "" || String(lonValue ?? "").trim() === "") return null;
-    const lat = Number(String(latValue).replace(",", "."));
-    const lon = Number(String(lonValue).replace(",", "."));
-    return Number.isFinite(lat) && Number.isFinite(lon) && (lat !== 0 || lon !== 0) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180
-      ? { lat: String(lat), lon: String(lon) }
-      : null;
+  function storedCoordinates(lat, lon) {
+    const point = MapsSessionLog.validCoordinatePair(lat, lon);
+    return point && { lat: String(point.lat), lon: String(point.lon) };
   }
 
   async function storageGet(key) {
@@ -183,7 +179,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   }
 
   function publicState(job, resultCount, baseCount, savedCounts) {
-    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.3" };
+    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.4" };
   }
 
   async function getState() {
@@ -633,7 +629,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     }
     const merged = merge(previous, fresh);
     for (const k of ["error", "last_attempt_status", "last_attempt_error"]) delete merged[k];
-    const pair = validCoordinatePair(fresh.lat, fresh.lon) || validCoordinatePair(previous.lat, previous.lon);
+    const pair = storedCoordinates(fresh.lat, fresh.lon) || storedCoordinates(previous.lat, previous.lon);
     if (pair) Object.assign(merged, pair);
     else { delete merged.lat; delete merged.lon; }
     if (previous.feature_state === "collected" && fresh.feature_state !== "collected") {
@@ -656,9 +652,9 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         source_url: task.url
       };
       const storagePatch = { [RESULTS_KEY]: results };
-      const coordinates = validCoordinatePair(result?.lat, result?.lon);
+      const coordinates = storedCoordinates(result?.lat, result?.lon);
       const baseObject = job.source === "xlsx" ? null : session?.objects?.[objectKey];
-      const previous = validCoordinatePair(baseObject?.lat, baseObject?.lon);
+      const previous = storedCoordinates(baseObject?.lat, baseObject?.lon);
       if (coordinates && baseObject && (previous?.lat !== coordinates.lat || previous?.lon !== coordinates.lon)) {
         if(globalThis.MapsSessionLog && session.id) {
           Object.assign(storagePatch, MapsSessionLog.patch(session.id,(session.seq||0)+1,{objectKey,coordinates}));
