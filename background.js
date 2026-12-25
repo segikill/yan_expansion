@@ -36,12 +36,26 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     return data?.[key];
   }
 
+  let dashboardState;
+  function invalidateDashboard() { dashboardState = undefined; }
+
+  // Invalidate at the write sites to avoid receiving full old/new storage payloads.
+  function dashboard() {
+    if (!dashboardState) {
+      const reading = getState();
+      dashboardState = reading;
+      reading.catch(() => { if (dashboardState === reading) invalidateDashboard(); });
+    }
+    return dashboardState;
+  }
+
   async function storageSet(key, value) {
-    await api.storage.local.set({ [key]: value });
+    await storageSetMany({ [key]: value });
   }
 
   async function storageSetMany(values) {
     await api.storage.local.set(values);
+    invalidateDashboard();
   }
 
   function emptyJob() {
@@ -169,21 +183,18 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   }
 
   function publicState(job, resultCount, baseCount, savedCounts) {
-    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.1" };
+    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.2" };
   }
 
   async function getState() {
     const [job, results, session, imported] = await Promise.all([loadJob(), loadResults(), storageGet(SESSION_KEY), storageGet(IMPORT_KEY)]);
-    const objects = Object.values(session?.objects || {});
-    const baseCount = {
-      total: objects.length,
-      yandex: objects.filter((object) => object?.source === "yandex" && detailUrlForObject(object)).length,
-      "2gis": objects.filter((object) => object?.source === "2gis" && detailUrlForObject(object)).length,
-      travel: objects.filter((object) => object?.source === "travel" && detailUrlForObject(object)).length
-    };
+    const baseCount = { total: 0, yandex: 0, "2gis": 0, travel: 0 };
     const saved = { yandex: 0, "2gis": 0, travel: 0, xlsx: 0 };
     for (const [key, object] of Object.entries(session?.objects || {})) {
-      if (Object.hasOwn(saved, object?.source) && object.source !== "xlsx" && detailUrlForObject(object) && results[key]?.status === "success") saved[object.source]++;
+      baseCount.total++;
+      if (!detailUrlForObject(object)) continue;
+      baseCount[object.source]++;
+      if (results[key]?.status === "success") saved[object.source]++;
     }
     const xlsxJob = job.source === "xlsx" ? job : imported?.job;
     if (xlsxJob) {
@@ -625,7 +636,8 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       const storagePatch = { [RESULTS_KEY]: results };
       const coordinates = validCoordinatePair(result?.lat, result?.lon);
       const baseObject = job.source === "xlsx" ? null : session?.objects?.[objectKey];
-      if (coordinates && baseObject) {
+      const previous = validCoordinatePair(baseObject?.lat, baseObject?.lon);
+      if (coordinates && baseObject && (previous?.lat !== coordinates.lat || previous?.lon !== coordinates.lon)) {
         if(globalThis.MapsSessionLog && session.id) {
           Object.assign(storagePatch, MapsSessionLog.patch(session.id,(session.seq||0)+1,{objectKey,coordinates}));
         } else {
@@ -1304,11 +1316,11 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         return serial(() => resizeRunWindows(message, sender));
       case "ENRICHMENT_GET_SUMMARY": {
         if (sender.url === summaryUrl && sender.tab) summaryTab = sender.tab;
-        const { job, saved_counts } = await getState();
+        const { job, saved_counts } = await dashboard();
         const { source, status, totals, started_at, completed_at, last_saved_at } = job;
         return { ok: true, job: { source, status, totals, started_at, completed_at, last_saved_at }, saved_counts };
       }
-      case "ENRICHMENT_GET_STATE": return { ok: true, ...(await getState()) };
+      case "ENRICHMENT_GET_STATE": return { ok: true, ...(await dashboard()) };
       case "ENRICHMENT_GET_RESULTS": {
         const results = await loadResults();
         return { ok: true, results: Object.fromEntries(Object.entries(results)
@@ -1321,11 +1333,11 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       case "ENRICHMENT_FORCE_RESET": return forceResetEnrichment(message.importOnly === true);
       case "ENRICHMENT_RETRY_ERRORS": return retryErrors(message.area, sender, message.source);
       case "SESSION_INIT": return serial(async()=>{
-        if (!(await storageGet(SESSION_KEY))) return MapsSessionLog.reset(message.fresh);
+        if (!(await storageGet(SESSION_KEY))) return MapsSessionLog.reset(message.fresh).finally(invalidateDashboard);
         return {ok:true};
       });
-      case "SESSION_RESET": return serial(()=>MapsSessionLog.reset(message.fresh));
-      case "SESSION_APPEND": return serial(()=>MapsSessionLog.append(message));
+      case "SESSION_RESET": return serial(()=>MapsSessionLog.reset(message.fresh).finally(invalidateDashboard));
+      case "SESSION_APPEND": return serial(()=>MapsSessionLog.append(message).finally(invalidateDashboard));
       case "OPEN_BOUNDARY": {
         await api.tabs.create({url:api.runtime.getURL("geo/import.html"),active:true});
         return {ok:true};

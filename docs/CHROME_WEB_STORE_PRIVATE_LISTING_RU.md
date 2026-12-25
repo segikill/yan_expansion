@@ -1,6 +1,6 @@
 # Закрытая публикация Maps Export в Chrome Web Store
 
-Пакет: `maps-export-overlay-1.15.1.zip`
+Пакет: `maps-export-overlay-1.15.2.zip`
 
 Дата подготовки: 21 августа 2026 года.
 
@@ -145,7 +145,7 @@ SheetJS поставляется локально в пакете как `xlsx.f
 
 1. Зарегистрировать аккаунт Chrome Web Store Developer и оплатить единовременный регистрационный взнос.
 2. В Developer Dashboard выбрать `Add new item`.
-3. Загрузить `maps-export-overlay-1.15.1.zip`.
+3. Загрузить `maps-export-overlay-1.15.2.zip`.
 4. Заполнить Store Listing, Privacy practices и Test instructions текстами выше.
 5. В Distribution выбрать `Private` и добавить тестировщиков.
 6. При отправке на проверку включить deferred publishing, если требуется сначала получить одобрение и вручную решить момент публикации.

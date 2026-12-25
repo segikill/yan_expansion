@@ -115,14 +115,29 @@
     // repeatedly replaying the entire history for dashboard progress.
     const head=(await api.storage.local.get(HEAD))[HEAD];
     if (cached && head?.id===cached.id && head.seq===(cached.seq||0)) return cached;
-    if (cached && head?.id===cached.id && head.seq===(cached.seq||0)+1) {
-      const k=key(head.id,head.seq);
-      const batch=(await api.storage.local.get(k))[k];
-      if (batch && apply(cached,batch)) return cached;
+    if (cached && head?.id===cached.id && head.seq>(cached.seq||0)) {
+      const session = cached;
+      session.observations ||= [];
+      if (await applyThrough(session,head.seq)) return session;
     }
     cached=await read();
     return cached;
   }
+  async function applyThrough(session,target) {
+    while ((session.seq || 0) < target) {
+      const first=(session.seq || 0)+1;
+      const part=Array.from({length:Math.min(48,target-first+1)},(_,i)=>key(session.id,first+i));
+      const stored=await api.storage.local.get(part);
+      // A concurrent reader may already have applied part of this range.
+      for (let i=0;i<part.length;i++) {
+        if (first+i <= session.seq) continue;
+        const batch=stored[part[i]];
+        if (!batch || !apply(session,batch)) return false;
+      }
+    }
+    return true;
+  }
+
   async function read() {
     for(let attempt=0;attempt<3;attempt++){
       const state=await api.storage.local.get([BASE,HEAD]);
@@ -134,11 +149,7 @@
       // if another tab keeps saving while the checkpoint is being read.
       let target=head.seq;
       while (true) {
-        const first=(session.seq || 0)+1;
-        const part=Array.from({length:Math.min(48,target-first+1)},(_,i)=>key(head.id,first+i));
-        const stored=await api.storage.local.get(part);
-        if (!part.every(name=>stored[name] && apply(session,stored[name]))) break;
-        if (session.seq<target) continue;
+        if (!await applyThrough(session,target)) break;
         const latest=(await api.storage.local.get(HEAD))[HEAD];
         if (latest?.id!==head.id || latest.seq<target) break;
         if (latest.seq===target) return session;
@@ -170,6 +181,7 @@
   }
 
   async function reset(fresh) {
+    cached=undefined;
     const previous=(await api.storage.local.get(HEAD))[HEAD];
     await api.storage.local.set({[BASE]:fresh,[HEAD]:{id:fresh.id,seq:0}});
     if(previous?.seq) await api.storage.local.remove(keys(previous));
