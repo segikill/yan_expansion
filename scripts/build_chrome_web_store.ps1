@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.15.4"
+  [string]$Version = "1.16.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,6 +56,8 @@ $files = @(
   "geo/sql-wasm-browser.js",
   "geo/sql-wasm-browser.wasm",
   "session_log.js",
+  "enrichment_store.js",
+  "worker_manager.js",
   "session_export.js",
   "overlay.js",
   "google_content.js",

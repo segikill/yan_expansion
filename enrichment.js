@@ -488,12 +488,11 @@
 
   async function exportImportedWorkbook() {
     const [storage, response] = await Promise.all([
-      api.storage.local.get([IMPORT_KEY, JOB_KEY]),
+      api.storage.local.get(IMPORT_KEY),
       send("ENRICHMENT_GET_RESULTS", { imported: true })
     ]);
     const imported = storage[IMPORT_KEY];
-    const active = storage[JOB_KEY];
-    const job = active?.source === "xlsx" ? active : imported?.job;
+    const job = response.job;
     if (!imported || job?.source !== "xlsx" || job.run_id !== imported.runId) throw new Error("Нет результатов досбора из XLSX");
     const book = XLSX.read(imported.data, { type: "base64", cellStyles: true });
     const sheet = book.Sheets[imported.sheet];

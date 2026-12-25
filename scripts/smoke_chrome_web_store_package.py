@@ -96,6 +96,19 @@ def check_travel_export(context, temp_root: Path, ext_id: str) -> None:
     popup.goto(f"chrome-extension://{ext_id}/popup.html", wait_until="domcontentloaded")
     popup.locator("#btnShowPanel").wait_for(state="visible")
     assert popup.locator("#source").inner_text() == "Яндекс Путешествия"
+    with popup.expect_download() as downloaded:
+        popup.locator("#btnExport").click()
+    dest = temp_root / "popup_travel.xlsx"
+    downloaded.value.save_as(dest)
+    book = load_workbook(dest, read_only=True, data_only=True)
+    try:
+        table = list(book["objects"].values)
+        assert table[0] == columns
+        assert [dict(zip(columns, values)) for values in table[1:]] == rows
+        assert len(columns) == 20
+    finally:
+        book.close()
+    print("PASS popup and overlay XLSX match all 20 columns and rows")
     popup.close()
     page.close()
 

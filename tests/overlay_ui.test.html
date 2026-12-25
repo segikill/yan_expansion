@@ -37,7 +37,10 @@
       storage: {
         onChanged: { addListener(listener) { storageListeners.push(listener); } },
         local: {
-          async get(key) { return { [key]: structuredClone(testStorage[key]) }; },
+          async get(key) {
+            return Object.fromEntries([].concat(key).map(k => [k, structuredClone(testStorage[k])]));
+          },
+          async getBytesInUse(key) { return testStorage[key] ? 1 : 0; },
           async set(patch) {
             const changes = {};
             for (const [key, value] of Object.entries(patch)) {
@@ -50,7 +53,10 @@
       },
       runtime: {
         onMessage: { addListener() {} },
-        async sendMessage() { return { ok: true }; }
+        async sendMessage(msg) {
+          if (msg.type === "SESSION_APPEND") return MapsSessionLog.append(msg);
+          return { ok: true };
+        }
       }
     };
     globalThis.__MAPS_EXPORT_COLLECTOR__ = {
@@ -68,6 +74,8 @@
       writeFile(book) { globalThis.__TEST_WORKBOOK__ = book; }
     };
   </script>
+  <script src="../session_log.js"></script>
+  <script src="../session_export.js"></script>
   <script src="../overlay.js"></script>
   <script>
     (async () => {
@@ -142,7 +150,7 @@
       host.shadowRoot.getElementById("xlsx").click();
       const [headers, ...exportRows] = globalThis.__TEST_WORKBOOK__.Sheets.objects.rows;
       const emark = exportRows.find((row) => row[headers.indexOf("title")] === "Эмарк");
-      checks.travel_pages_merged = exportRows.length === 4 && testStorage[SESSION_KEY].snapshots.at(-1).navigation_token === "50";
+      checks.travel_pages_merged = exportRows.length === 4 && (await MapsSessionLog.read()).snapshots.at(-1).navigation_token === "50";
       checks.travel_nightly_offer_exported = emark?.[headers.indexOf("Цена за ночь, ₽")] === 5258 &&
         emark[headers.indexOf("Номер в предложении")] === "Двухместный номер";
       const aitar = exportRows.find((row) => row[headers.indexOf("title")] === "Айтар Море");

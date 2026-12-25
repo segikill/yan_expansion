@@ -56,7 +56,9 @@ const browser = {
   },
   storage: {
     local: {
-      async get(key) { return { [key]: storage[key] }; },
+      async get(key) { return Object.fromEntries([].concat(key).map(k => [k, storage[k]])); },
+      async getKeys() { return Object.keys(storage); },
+      async remove(keys) { for (const k of keys) delete storage[k]; },
       async set(patch) { Object.assign(storage, structuredClone(patch)); }
     }
   },
@@ -77,7 +79,7 @@ const browser = {
       windowCreates.push(properties);
       if (properties.type === "popup") throw new Error("Popup unsupported");
       if (properties.url) {
-        const windowId = properties.url === "about:blank" ? nextWindowId++ : 3;
+        const windowId = properties.url.endsWith("/worker-start.html") ? nextWindowId++ : 3;
         const tab = { id: nextTabId++, windowId, url: properties.url };
         tabs.set(tab.id, tab);
         return { id: windowId, tabs: [tab] };
@@ -136,10 +138,25 @@ const context = vm.createContext({
 });
 context.globalThis = context;
 
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "session_log.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "enrichment_store.js"), "utf8"), context);
+vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "worker_manager.js"), "utf8"), context);
+function storedJob() {
+  const summary=storage[JOB_KEY];
+  const order=storage["mx_order:"+summary.run_id] || [];
+  return {...summary, tasks:Object.fromEntries(order.map(key=>[key,storage["mx_task:"+summary.run_id+":"+key]]))};
+}
+function storedResults() {
+  return Object.fromEntries(Object.entries(storage).filter(([k])=>k.startsWith("mx_result:"))
+    .map(([k,v])=>[k.split(":").slice(3).join(":"),v]));
+}
 const backgroundPath = path.join(__dirname, "..", "background.js");
 vm.runInContext(fs.readFileSync(backgroundPath, "utf8"), context, { filename: backgroundPath });
 
 function message(message, sender = {}) {
+  if (message.type === "ENRICHMENT_WORKER_READY") {
+    sender = { url: tabs.get(sender.tab.id)?.url, ...sender };
+  }
   return new Promise((resolve) => {
     const keepChannel = runtimeMessageHandler(message, sender, resolve);
     assert.equal(keepChannel, true);
@@ -213,19 +230,19 @@ async function waitForJob(status) {
 
   assert.equal(storage[JOB_KEY].status, "completed");
   assert.equal(storage[JOB_KEY].totals.success, 1);
-  assert.equal(storage[RESULTS_KEY]["yandex:1234567890"].status, "success");
+  assert.equal(storedResults()["yandex:1234567890"].status, "success");
 
   const originalResponse = workerResponse;
-  const savedDetails = structuredClone(storage[RESULTS_KEY]["yandex:1234567890"]);
+  const savedDetails = structuredClone(storedResults()["yandex:1234567890"]);
   workerResponse = { ok: false, error: "Timed out" };
   const repeatOptions = { scope: "all", workers: 1, max_attempts: 1 };
   assert.equal((await message({ type: "ENRICHMENT_START", options: repeatOptions })).ok, true);
   assert.equal((await message({ type: "ENRICHMENT_GET_STATE" })).saved_counts.yandex, 1);
   assert.equal(storage[JOB_KEY].totals.success, 0);
-  tabsUpdatedHandler(storage[JOB_KEY].workers[0].tab_id, { status: "complete" });
+  tabsUpdatedHandler(storage[JOB_KEY].workers[0].tab_id, { status: "complete" }, tabs.get(storage[JOB_KEY].workers[0].tab_id));
   await waitForJob("completed");
   assert.equal(storage[JOB_KEY].totals.error, 1);
-  assert.deepEqual(storage[RESULTS_KEY]["yandex:1234567890"], {
+  assert.deepEqual(storedResults()["yandex:1234567890"], {
     ...savedDetails, last_attempt_status: "error", last_attempt_error: "Timed out"
   });
   assert.equal((await message({ type: "ENRICHMENT_GET_STATE" })).saved_counts.yandex, 1);
@@ -237,12 +254,12 @@ async function waitForJob(status) {
   assert.deepEqual(removedWindows, [2, 3]);
   assert.ok(Date.parse(storage[JOB_KEY].completed_at));
   assert.equal(storage[JOB_KEY].status, "stopped");
-  assert.equal(storage[RESULTS_KEY]["yandex:1234567890"].title, savedDetails.title);
+  assert.equal(storedResults()["yandex:1234567890"].title, savedDetails.title);
   assert.equal((await message({ type: "ENRICHMENT_RESUME" })).ok, true);
-  tabsUpdatedHandler(storage[JOB_KEY].workers[0].tab_id, { status: "complete" });
+  tabsUpdatedHandler(storage[JOB_KEY].workers[0].tab_id, { status: "complete" }, tabs.get(storage[JOB_KEY].workers[0].tab_id));
   await waitForJob("completed");
   assert.equal(storage[JOB_KEY].totals.success, 1);
-  assert.deepEqual(storage[RESULTS_KEY]["yandex:1234567890"], savedDetails);
+  assert.deepEqual(storedResults()["yandex:1234567890"], savedDetails);
 
   const fileOptions = {
     ...repeatOptions,
@@ -253,10 +270,10 @@ async function waitForJob(status) {
     ]
   };
   assert.equal((await message({ type: "ENRICHMENT_START", options: fileOptions })).ok, true);
-  tabsUpdatedHandler(storage[JOB_KEY].workers[0].tab_id, { status: "complete" });
+  tabsUpdatedHandler(storage[JOB_KEY].workers[0].tab_id, { status: "complete" }, tabs.get(storage[JOB_KEY].workers[0].tab_id));
   await waitForJob("completed");
   assert.equal((await message({ type: "ENRICHMENT_GET_STATE" })).saved_counts.xlsx, 1);
-  assert.deepEqual(Array.from(Object.values(storage[JOB_KEY].tasks)[0].rows), [1, 2]);
+  assert.deepEqual(Array.from(Object.values(storedJob().tasks)[0].rows), [1, 2]);
   const fileRun = storage[JOB_KEY].run_id;
   assert.equal((await message({ type: "ENRICHMENT_START", options: fileOptions })).ok, false);
   assert.equal(storage[JOB_KEY].run_id, fileRun);
@@ -272,7 +289,7 @@ async function waitForJob(status) {
   assert.equal((await message({ type: "ENRICHMENT_START", options: { ...fileOptions, restartWorkbook: true } })).ok, true);
   assert.notEqual(storage[JOB_KEY].run_id, fileRun);
   assert.equal((await message({ type: "ENRICHMENT_GET_STATE" })).saved_counts.xlsx, 0);
-  assert.deepEqual(storage[RESULTS_KEY]["yandex:1234567890"], savedDetails);
+  assert.deepEqual(storedResults()["yandex:1234567890"], savedDetails);
   const pendingFileRun = storage[JOB_KEY].run_id;
   assert.equal((await message({ type: "ENRICHMENT_STOP" })).ok, true);
   assert.equal((await message({ type: "ENRICHMENT_START", options: repeatOptions })).ok, true);
@@ -303,7 +320,7 @@ async function waitForJob(status) {
   assert.equal(limitedStart.ok, true);
   const limitedTabId = storage[JOB_KEY].workers[0].tab_id;
   assert.equal(tabs.get(limitedTabId).url, "https://yandex.ru/maps/org/object/9876543210/");
-  tabsUpdatedHandler(limitedTabId, { status: "complete" });
+  tabsUpdatedHandler(limitedTabId, { status: "complete" }, tabs.get(limitedTabId));
 
   const limitedDeadline = Date.now() + 2000;
   while (storage[JOB_KEY].status !== "blocked" && Date.now() < limitedDeadline) {
@@ -311,25 +328,25 @@ async function waitForJob(status) {
   }
   assert.equal(storage[JOB_KEY].status, "blocked");
   assert.equal(storage[JOB_KEY].totals.rate_limited, 1);
-  assert.equal(storage[RESULTS_KEY]["yandex:9876543210"].status, "rate_limited");
+  assert.equal(storedResults()["yandex:9876543210"].status, "rate_limited");
 
   workerResponse = { ok: false, status: "captcha" };
   assert.equal((await message({ type: "ENRICHMENT_RETRY_ERRORS" })).ok, true);
   assert.equal(storage[JOB_KEY].totals.active, 1);
-  tabsUpdatedHandler(limitedTabId, { status: "complete" });
+  tabsUpdatedHandler(limitedTabId, { status: "complete" }, tabs.get(limitedTabId));
   await waitForJob("blocked");
   assert.equal(storage[JOB_KEY].totals.captcha, 1);
   workerResponse = { ok: false, status: "rate_limited" };
   assert.equal((await message({ type: "ENRICHMENT_RETRY_ERRORS" })).ok, true);
   assert.equal(storage[JOB_KEY].totals.active, 1);
-  tabsUpdatedHandler(limitedTabId, { status: "complete" });
+  tabsUpdatedHandler(limitedTabId, { status: "complete" }, tabs.get(limitedTabId));
   await waitForJob("blocked");
 
   const blockedReset = await message({ type: "ENRICHMENT_FORCE_RESET" });
   assert.equal(blockedReset.ok, true);
   assert.equal(storage[JOB_KEY].status, "idle");
-  assert.equal(Object.keys(storage[JOB_KEY].tasks).length, 0);
-  assert.equal(Object.keys(storage[RESULTS_KEY]).length, 0);
+  assert.equal(Object.keys(storedJob().tasks).length, 0);
+  assert.equal(Object.keys(storedResults()).length, 0);
   assert.equal(tabs.has(limitedTabId), false);
 
   const restarted = await message({
@@ -344,7 +361,7 @@ async function waitForJob(status) {
   const runningReset = await message({ type: "ENRICHMENT_FORCE_RESET" });
   assert.equal(runningReset.ok, true);
   assert.equal(storage[JOB_KEY].status, "idle");
-  assert.equal(Object.keys(storage[RESULTS_KEY]).length, 0);
+  assert.equal(Object.keys(storedResults()).length, 0);
   assert.equal(tabs.has(restartedTabId), false);
 
   storage[SESSION_KEY].objects = {
@@ -376,7 +393,7 @@ async function waitForJob(status) {
   assert.equal(storage[JOB_KEY].source, "2gis");
   const gisTabId = storage[JOB_KEY].workers[0].tab_id;
   assert.equal(tabs.get(gisTabId).url, "https://2gis.ru/blagoveshensk/firm/70000001090062896/tab/info");
-  tabsUpdatedHandler(gisTabId, { status: "complete" });
+  tabsUpdatedHandler(gisTabId, { status: "complete" }, tabs.get(gisTabId));
   const gisDeadline = Date.now() + 2000;
   while (storage[JOB_KEY].status !== "completed" && Date.now() < gisDeadline) {
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -439,7 +456,7 @@ async function waitForJob(status) {
   assert.equal(new Set(assignments.map(({ worker_id }) => worker_id)).size, 9);
   assert.ok(Date.parse(assignments[4].at) - Date.parse(assignments[0].at) >= 400);
   assert.ok(Date.parse(assignments[8].at) - Date.parse(assignments[4].at) >= 400);
-  workerResponse.timings = { page_load_ms: 100, features_ms: 20 };
+  workerResponse = {ok:true, result:{title:"Batch"}, timings:{page_load_ms:100,features_ms:20}};
   const firstWorker = storage[JOB_KEY].workers.find(({ current_object_key }) => current_object_key);
   await message({ type: "ENRICHMENT_WORKER_READY" }, { tab: { id: firstWorker.tab_id } });
   const summary = await message({ type: "ENRICHMENT_GET_SUMMARY" });
@@ -484,12 +501,12 @@ async function waitForJob(status) {
   assert.equal((await message({ type: "ENRICHMENT_GET_STATE" })).base_counts.travel, 1);
   const travelStart = await message({ type: "ENRICHMENT_START", options: { source: "travel", workers: 1 } });
   assert.equal(travelStart.ok, true);
-  assert.equal(storage[JOB_KEY].tasks[travelKey].org_id, travelId);
+  assert.equal(storedJob().tasks[travelKey].org_id, travelId);
   const travelTab = storage[JOB_KEY].workers[0].tab_id;
   assert.equal(tabs.get(travelTab).url, travelUrl + "?checkinDate=2026-11-28&checkoutDate=2026-11-29&adults=2&roomCount=1");
   tabsUpdatedHandler(travelTab, { url: "https://travel.yandex.ru/showcaptcha?test=1" });
   await waitForJob("blocked");
-  assert.equal(storage[JOB_KEY].tasks[travelKey].status, "captcha");
+  assert.equal(storedJob().tasks[travelKey].status, "captcha");
   assert.equal((await message({ type: "ENRICHMENT_RESUME" })).ok, true);
   workerResponse = { ok: true, result: { source: "travel", org_id: travelId, title: "Example hotel" } };
   await message({ type: "ENRICHMENT_WORKER_READY" }, { tab: { id: storage[JOB_KEY].workers[0].tab_id } });
@@ -510,13 +527,192 @@ async function waitForJob(status) {
     ] }
   });
   assert.equal(travelXlsx.ok, true);
-  const importedTasks = Object.values(storage[JOB_KEY].tasks);
-  assert.equal(importedTasks.length, 2);
+  const importedTasks = Object.values(storedJob().tasks);
+  assert.equal(importedTasks.length, 3);
   const travelTask = importedTasks.find(({ source }) => source === "travel");
-  assert.equal(travelTask.url, travelUrl);
-  assert.deepEqual(travelTask.rows, [1, 2]);
+  assert.equal(travelTask.url, travelUrl + "?adults=2");
+  assert.deepEqual(travelTask.rows, [1]);
+  assert.deepEqual(importedTasks.find(t => t.url === travelUrl).rows, [2]);
   assert.equal(importedTasks.some(({ source }) => source === "yandex"), true);
   assert.equal((await message({ type: "ENRICHMENT_STOP" })).ok, true);
+  const cmd = (name, args={}) => message({ type:"ENRICHMENT_" + name, ...args });
+  const activeJob = storedJob;
+  const workerReady = (index=0) => message({type:"ENRICHMENT_WORKER_READY"},
+    {tab:{id:activeJob().workers[index].tab_id}});
+  const fixture = (n,workers=1) => ({
+    ...fileOptions, restartWorkbook:true, workers, max_attempts:1,
+    links:Array.from({length:n},(_,i)=>({row:i+1,url:"https://yandex.ru/maps/org/"+(1234567800+i)+"/"}))
+  });
+  const resetFile = () => cmd("FORCE_RESET",{importOnly:true});
+  await resetFile();
+  assert.ok((await cmd("START",{options:fixture(4)})).ok);
+  workerResponse={ok:false,error:"timeout"};
+  await workerReady();
+  await cmd("STOP");
+  assert.equal(activeJob().totals.error,1);
+  assert.equal(activeJob().totals.queued,3);
+  assert.equal((await cmd("RESUME",{source:"travel"})).ok,false);
+  assert.equal((await cmd("RETRY_ERRORS",{source:"2gis"})).ok,false);
+  assert.ok((await cmd("RETRY_ERRORS",{source:"xlsx"})).ok);
+  workerResponse={ok:true,result:{title:"recovered"}};
+  await workerReady();
+  assert.equal(activeJob().status,"stopped");
+  assert.equal(activeJob().totals.success,1);
+  assert.equal(activeJob().totals.queued,3);
+  assert.ok(Object.values(activeJob().tasks).slice(1).every(t=>t.attempts===0));
+  const savedRun=activeJob().run_id;
+  assert.ok((await cmd("START",{options:{...repeatOptions,source:"travel"}})).ok);
+  await cmd("STOP");
+  assert.equal((await cmd("RESUME",{source:"yandex"})).ok,false);
+  await cmd("FORCE_RESET");
+  assert.equal((await cmd("GET_STATE")).saved_counts.xlsx,1);
+  assert.ok((await cmd("RESUME",{source:"xlsx"})).ok);
+  assert.equal(activeJob().run_id,savedRun);
+  await cmd("FORCE_RESET");
+  assert.equal(activeJob().status,"running");
+  for(let i=0;i<3;i++)await workerReady();
+  assert.equal(activeJob().totals.success,4);
+  console.log("PASS retry only one error, resume 3, source guard, base reset preserves XLSX");
+
+  for(const status of ["captcha","rate_limited"]){
+    assert.ok((await cmd("START",{options:fixture(2,2)})).ok);
+    let release, started;
+    const began=new Promise(resolve=>{started=resolve});
+    const oldSend=browser.tabs.sendMessage;
+    browser.tabs.sendMessage=()=>new Promise(resolve=>{release=resolve; started()});
+    const late=workerReady(1);
+    await began;
+    browser.tabs.sendMessage=oldSend;
+    workerResponse={ok:false,status};
+    await workerReady(0);
+    assert.equal(activeJob().status,"blocked");
+    const realNow=Date.now;
+    Date.now=()=>realNow()+120000;
+    try {
+      assert.ok((await cmd("RESUME",{source:"xlsx"})).ok);
+      assert.equal(activeJob().totals.active,2);
+      assert.ok(Object.values(activeJob().tasks).every(t=>t.attempts===1));
+      release({ok:true,result:{title:"late"}});
+      await late;
+      assert.equal(activeJob().totals.success,0);
+      workerResponse={ok:true,result:{title:"fresh"}};
+      await workerReady(0);
+      await workerReady(1);
+      assert.equal(activeJob().totals.success,2);
+      assert.equal(activeJob().totals.error,0);
+    } finally { Date.now=realNow; }
+  }
+  console.log("PASS challenge and rate limit, 2 workers, stale response ignored");
+
+  await cmd("START",{options:{...repeatOptions,source:"travel"}});
+  await resetFile();
+  assert.equal(activeJob().status,"running");
+  assert.equal((await cmd("GET_STATE")).xlsx_queue,null);
+  workerResponse={ok:true,result:{title:"Old",phones:["123"],lat:43,lon:40,feature_state:"collected",
+    category_data:{fields:{amenities:["Wi-Fi"],room_count:15},raw_attributes:{pool:"yes"}}}};
+  await workerReady();
+  await cmd("START",{options:{...repeatOptions,source:"travel"}});
+  workerResponse={ok:true,result:{title:"New",phones:[],lat:48,lon:"",feature_state:"empty",
+    category_data:{fields:{amenities:[],room_count:""},raw_attributes:{}}}};
+  await workerReady();
+  const kept=storedResults()[travelKey];
+  assert.equal(kept.title,"New");
+  assert.deepEqual(kept.phones,["123"]);
+  assert.deepEqual([kept.lat,kept.lon],["43","40"]);
+  assert.equal(kept.feature_state,"collected");
+  assert.equal(kept.category_data.fields.room_count,15);
+  assert.deepEqual(kept.category_data.fields.amenities,["Wi-Fi"]);
+  assert.equal(kept.category_data.raw_attributes.pool,"yes");
+  console.log("PASS sparse success merge, XLSX reset preserves base");
+
+  const dates="checkinDate=2026-12-01&checkoutDate=2026-12-03";
+  const urls=[dates+"&adults=2","adults=2&"+dates+"&utm_source=a",dates+"&adults=3",
+    dates.replace("12-03","12-04")+"&adults=2",dates+"&adults=2&roomCount=2&childrenAges=3,7"];
+  assert.ok((await cmd("START",{options:{...fixture(5),links:urls.map((q,i)=>({row:i+1,url:travelUrl+"?"+q}))}})).ok);
+  const variants=Object.values(activeJob().tasks);
+  assert.equal(variants.length,4);
+  assert.deepEqual(variants[0].rows,[1,2]);
+  assert.equal(new URL(variants[3].url).searchParams.get("childrenAges"),"3,7");
+  await cmd("STOP");
+  console.log("PASS travel date, room and guest variants with tracking deduplication");
+
+  await resetFile();
+  for (const [first, second] of [
+    ["https://yandex.ru/maps/org/1234567890/", "https://yandex.ru/maps/org/1234567891/"],
+    ["https://2gis.ru/city/firm/70000001052264802", "https://2gis.ru/city/firm/70000001052264803"],
+    ["https://travel.yandex.ru/hotels/amur-oblast/voronkova-23/", "https://travel.yandex.ru/hotels/amur-oblast/voronkova-25/"],
+    [travelUrl+"?adults=2", travelUrl+"?adults=3"]
+  ]) {
+    const links = [first,second].map((url,row)=>({url,row}));
+    assert.ok((await cmd("START",{options:{...fixture(2),links}})).ok);
+    const id = activeJob().workers[0].tab_id;
+    const old = {...tabs.get(id)};
+    workerResponse={ok:true,result:{title:"First"}};
+    await workerReady();
+    assert.equal(activeJob().totals.success,1);
+    assert.notEqual(tabs.get(id).url,old.url);
+    const before = parseCalls;
+    tabsUpdatedHandler(id,{status:"complete"},old);
+    await message(ready,{tab:old,url:old.url});
+    await message({...ready,org_id:"stale"},{tab:tabs.get(id)});
+    await new Promise(resolve=>setTimeout(resolve,10));
+    assert.equal(parseCalls,before);
+    assert.equal(activeJob().totals.error,0);
+    workerResponse={ok:true,result:{title:"Second"}};
+    await workerReady();
+    assert.equal(activeJob().totals.success,2);
+    assert.equal(parseCalls,before+1);
+  }
+  console.log("PASS stale READY and complete, 3 services and same hotel with different guests");
+  await resetFile();
+  for (const source of ["yandex", "2gis"]) {
+    await cmd("FORCE_RESET");
+    const options = { ...repeatOptions, source };
+    const prefix = source === "2gis" ? "https://2gis.ru/blagoveshensk/firm/" : "https://yandex.ru/maps/org/";
+    const keys = [0,1,2,3].map(i => source === "2gis" ? "7000000105226480"+i : "123456789"+i);
+    storage[SESSION_KEY].objects = Object.fromEntries(keys.map(org_id => {
+      const object_key = source + ":" + org_id;
+      return [object_key, {object_key, source, org_id, title:"Hotel "+org_id, url:prefix+org_id}];
+    }));
+    assert.ok((await cmd("START", {options})).ok);
+    workerResponse = {ok:false, error:"timeout"};
+    await workerReady();
+    await cmd("STOP");
+    assert.equal(activeJob().totals.error, 1);
+    assert.ok((await cmd("RETRY_ERRORS", {source})).ok);
+    workerResponse = {ok:true, result:{phones:["123"], lat:50, lon:127, feature_state:"collected",
+      category_data:{raw_attributes:{wifi:"yes"}}}};
+    await workerReady();
+    assert.equal(activeJob().status, "stopped");
+    assert.equal(activeJob().totals.success, 1);
+    assert.equal(activeJob().totals.queued, 3);
+    assert.ok((await cmd("RESUME", {source})).ok);
+    for (let i=0; i<3; i++) await workerReady();
+    assert.equal(activeJob().totals.success, 4);
+    assert.ok((await cmd("START", {options:{...options, workers:2}})).ok);
+    workerResponse = {ok:false, status:source === "yandex" ? "captcha" : "rate_limited"};
+    await workerReady();
+    assert.equal(activeJob().status, "blocked");
+    const now = Date.now;
+    Date.now = () => now()+120000;
+    try {
+      assert.ok((await cmd("RESUME", {source})).ok);
+      assert.equal(activeJob().totals.active, 2);
+      workerResponse = {ok:true, result:{phones:[], lat:0, lon:0, feature_state:"empty", category_data:{raw_attributes:{}}}};
+      for (const index of [0,1,0,1]) await workerReady(index);
+      assert.equal(activeJob().totals.success, 4);
+      assert.equal(activeJob().totals.error, 0);
+      for (const id of keys) {
+        const saved = storedResults()[source+":"+id];
+        assert.deepEqual([saved.lat,saved.lon], ["50","127"]);
+        assert.deepEqual(saved.phones, ["123"]);
+        assert.equal(saved.category_data.raw_attributes.wifi, "yes");
+        assert.equal(saved.feature_state, "collected");
+      }
+    } finally { Date.now = now; }
+    console.log("PASS", source, "regular retry, resume, block, sparse repeat and retained details");
+  }
+
   console.log("PASS background controller: Yandex Maps, Yandex Travel, 2GIS, force-reset and adjacent dashboard paths");
 })().catch((error) => {
   console.error(error);
