@@ -8,22 +8,6 @@
   const THEME_KEY = "maps_export_ui_theme_v1";
 
   const log = globalThis.MapsSessionLog;
-  const OBJECT_COLS = [
-    "object_key", "source", "org_id", "title", "rating", "reviews",
-    "categories_all", "address", "photos_count",
-    "lat", "lon", "url"
-  ];
-
-  const TRAVEL_COLS = {
-    "Цена за ночь, ₽": "nightly_price",
-    "Номер в предложении": "room",
-    "Заезд для цены": "checkin",
-    "Выезд для цены": "checkout",
-    "Взрослых для цены": "adults",
-    "Возраст детей для цены": "children_ages",
-    "Номеров в поиске": "rooms"
-  };
-
   let session = emptySession();
   let lastRows = [];
   let lastSnapshot = null;
@@ -78,22 +62,6 @@
     return n;
   }
 
-  function normalizeCoord(v) {
-    const value = String(v ?? "").trim();
-    if (!value) return "";
-    const n = Number(value.replace(",", "."));
-    return Number.isFinite(n) ? n : "";
-  }
-
-  function normalizeCoordinatePair(row) {
-    const lat = normalizeCoord(row?.lat);
-    const lon = normalizeCoord(row?.lon);
-    if (lat === "" || lon === "" || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (!lat && !lon)) {
-      return { lat: "", lon: "" };
-    }
-    return { lat, lon };
-  }
-
   function normalizeRating(v) {
     const s = String(v ?? "").replace(".", ",").replace(/[^0-9,]/g, "").trim();
     if (!s) return "";
@@ -111,7 +79,7 @@
     row.categories_all = String(row.categories_all ?? "").replace(/\s+/g, " ").trim();
     row.address = String(row.address ?? "").replace(/\s+/g, " ").trim();
     row.photos_count = sanitizeCount(row.photos_count);
-    Object.assign(row, normalizeCoordinatePair(row));
+    Object.assign(row, log.normalizeCoordinatePair(row));
     row.url = String(row.url ?? "").trim();
     row.scraped_at = row.scraped_at || nowIso();
     row.source = source || "unknown";
@@ -368,76 +336,16 @@
     }
   }
 
-  function normalizeForSheet(row, cols) {
-    const out = {};
-    for (const c of cols) {
-      let v = row[c];
-      if (Array.isArray(v)) v = v.join(" | ");
-      out[c] = v == null ? "" : v;
-    }
-    return out;
-  }
-
-  function sheetFromRows(cols, rows) {
-    const aoa = [cols];
-    for (const r of rows) aoa.push(cols.map(c => {
-      let v = r[c];
-      if (Array.isArray(v)) v = v.join(" | ");
-      return v == null ? "" : v;
-    }));
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = cols.map(c => ({ wch: Math.min(Math.max(String(c).length + 4, 10), 55) }));
-    return ws;
-  }
-
-  function safeFilePart(v) {
-    const s = String(v || "").trim();
-    if (!s) return "";
-    return s.replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, "_").slice(0, 80);
-  }
-
   function exportSession() {
-    if (typeof XLSX === "undefined") {
-      alert("XLSX-библиотека не загружена. Перезагрузите страницу карты.");
-      return;
-    }
-
-    const objects = Object.values(session.objects || {});
-    if (!objects.length) {
-      alert("Нет накопленных данных. Сначала нажмите «Зафиксировать».");
-      return;
-    }
-
-    const wb = XLSX.utils.book_new();
-    const columns = [...OBJECT_COLS];
-    if (objects.some((row) => row.source === "travel")) columns.push(...Object.keys(TRAVEL_COLS), "Количество номеров");
-    const rows = objects.map((object) => {
-      const row = { ...object, ...normalizeCoordinatePair(object) };
-      if (row.source !== "travel") return normalizeForSheet(row, columns);
-      const offer = Object.fromEntries(Object.entries(TRAVEL_COLS).map(([label, key]) => [label, row.travel_offer?.[key]]));
-      return normalizeForSheet({ ...row, ...offer, "Количество номеров": row.room_count }, columns);
-    });
-    XLSX.utils.book_append_sheet(wb, sheetFromRows(columns, rows), "objects");
-
-    const ts = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    const stamp = `${ts.getFullYear()}${pad(ts.getMonth()+1)}${pad(ts.getDate())}_${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}`;
-    const last = session.snapshots[session.snapshots.length - 1];
-    const sourcePart = safeFilePart(last?.source || getCollector()?.source || "maps");
-    const queryPart = safeFilePart(last?.query || "session");
-    const fname = `maps_export_${sourcePart}_${queryPart}_${stamp}.xlsx`;
-
-    if (typeof XLSX.writeFileXLSX === "function") {
-      XLSX.writeFileXLSX(wb, fname, { compression: true });
-    } else {
-      XLSX.writeFile(wb, fname, { bookType: "xlsx", bookSST: true, compression: true });
-    }
-    setStatus("XLSX подготовлен к скачиванию");
+    try {
+      if (exportMapsSession(session)) setStatus("XLSX подготовлен к скачиванию");
+      else alert("Нет накопленных данных. Сначала нажмите «Зафиксировать».");
+    } catch (error) { setStatus(error.message); }
   }
 
   async function clearSession() {
-    if (!confirm("Сбросить базовую сессию, очередь и результаты досбора? Сначала скачайте нужные XLSX.")) return;
-    const resetResponse = await chrome.runtime.sendMessage({ type: "ENRICHMENT_FORCE_RESET" });
+    if (!confirm("Очистить объекты карты, контуры и досбор по карте? Очередь из XLSX и её результаты сохранятся.")) return;
+    const resetResponse = await chrome.runtime.sendMessage({ type: "ENRICHMENT_FORCE_RESET", source: "base" });
     if (!resetResponse?.ok) {
       setStatus(resetResponse?.error || "Не удалось сбросить досбор");
       return;
@@ -450,7 +358,7 @@
     const reset=await chrome.runtime.sendMessage({type:"SESSION_RESET",fresh:emptySession()});
     if(!reset?.ok)return setStatus("Ошибка сброса сессии");
     updateStats();
-    setStatus("Основная сессия и досбор сброшены");
+    setStatus("Сбор и досбор по карте сброшены");
   }
 
   async function loadPrefs() {

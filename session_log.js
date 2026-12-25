@@ -175,5 +175,5 @@
     if(previous?.seq) await api.storage.local.remove(keys(previous));
     return {ok:true};
   }
-  globalThis.MapsSessionLog={HEAD,key,read,current,patch,append,reset,apply};
+  globalThis.MapsSessionLog={normalizeCoordinatePair,HEAD,key,read,current,patch,append,reset,apply};
 })();

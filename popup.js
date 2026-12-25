@@ -1,11 +1,5 @@
 const STORAGE_KEY = "maps_export_session_v2";
 
-const OBJECT_COLS = [
-  "object_key", "source", "org_id", "title", "rating", "reviews",
-  "categories_all", "address", "photos_count",
-  "lat", "lon", "url"
-];
-
 const $ = (id) => document.getElementById(id);
 
 function setStatus(text) {
@@ -86,10 +80,10 @@ async function ensureScripts(tab, source) {
   if (await ping(tab.id)) return true;
 
   const files = source === "google"
-    ? ["xlsx.full.min.js", "google_content.js", "session_log.js", "overlay.js"]
+    ? ["xlsx.full.min.js", "google_content.js", "session_log.js", "session_export.js", "overlay.js"]
     : source === "travel"
-      ? ["xlsx.full.min.js", "travel_parser.js", "travel_content.js", "session_log.js", "overlay.js"]
-      : ["xlsx.full.min.js", "yandex_coordinates.js", "content.js", "geo/boundary.js", "coverage.js", "session_log.js", "overlay.js"];
+      ? ["xlsx.full.min.js", "travel_parser.js", "travel_content.js", "session_log.js", "session_export.js", "overlay.js"]
+      : ["xlsx.full.min.js", "yandex_coordinates.js", "content.js", "geo/boundary.js", "coverage.js", "session_log.js", "session_export.js", "overlay.js"];
 
   try {
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files });
@@ -99,57 +93,10 @@ async function ensureScripts(tab, source) {
   return await ping(tab.id);
 }
 
-function normalizeForSheet(row, cols) {
-  const out = {};
-  for (const c of cols) {
-    let v = row[c];
-    if (Array.isArray(v)) v = v.join(" | ");
-    out[c] = v == null ? "" : v;
-  }
-  return out;
-}
-
-function sheetFromRows(cols, rows) {
-  const aoa = [cols];
-  for (const r of rows) aoa.push(cols.map(c => {
-    let v = r[c];
-    if (Array.isArray(v)) v = v.join(" | ");
-    return v == null ? "" : v;
-  }));
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = cols.map(c => ({ wch: Math.min(Math.max(String(c).length + 4, 10), 55) }));
-  return ws;
-}
-
-function safeFilePart(v) {
-  const s = String(v || "").trim();
-  if (!s) return "";
-  return s.replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, "_").slice(0, 80);
-}
-
 async function exportSession() {
-  const session = await loadSession();
-  const objects = Object.values(session.objects || {});
-  if (!objects.length) {
-    setStatus("Нет данных для экспорта. Сначала зафиксируйте карточки на карте.");
-    return false;
-  }
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, sheetFromRows(OBJECT_COLS, objects.map(r => normalizeForSheet(r, OBJECT_COLS))), "objects");
-
-  const ts = new Date();
-  const pad = (n) => String(n).padStart(2, "0");
-  const stamp = `${ts.getFullYear()}${pad(ts.getMonth()+1)}${pad(ts.getDate())}_${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}`;
-  const last = session.snapshots[session.snapshots.length - 1];
-  const fname = `maps_export_${safeFilePart(last?.source || "maps")}_${safeFilePart(last?.query || "session")}_${stamp}.xlsx`;
-
-  if (typeof XLSX.writeFileXLSX === "function") {
-    XLSX.writeFileXLSX(wb, fname, { compression: true });
-  } else {
-    XLSX.writeFile(wb, fname, { bookType: "xlsx", bookSST: true, compression: true });
-  }
-  return true;
+  const exported = exportMapsSession(await loadSession());
+  if (!exported) setStatus("Нет данных для экспорта. Сначала зафиксируйте карточки на карте.");
+  return exported;
 }
 
 async function refreshSource() {
@@ -200,8 +147,8 @@ async function showPanel() {
 }
 
 async function clearSession() {
-  if (!confirm("Удалить собранные объекты, контуры, очередь и результаты досбора? Перед сбросом сохраните нужные таблицы.")) return;
-  const resetResponse = await chrome.runtime.sendMessage({ type: "ENRICHMENT_FORCE_RESET" });
+  if (!confirm("Очистить объекты карты, контуры и досбор по карте? Очередь из XLSX и её результаты сохранятся.")) return;
+  const resetResponse = await chrome.runtime.sendMessage({ type: "ENRICHMENT_FORCE_RESET", source: "base" });
   if (!resetResponse?.ok) {
     setStatus(resetResponse?.error || "Не удалось сбросить досбор.");
     return;
@@ -209,7 +156,7 @@ async function clearSession() {
   const fresh = emptySession();
   const reset=await chrome.runtime.sendMessage({type:"SESSION_RESET",fresh});
   if(!reset?.ok)return setStatus("Ошибка сброса сессии");
-  setStatus("Основная сессия и досбор сброшены.");
+  setStatus("Сбор и досбор по карте сброшены.");
   await refreshSource();
 }
 
@@ -239,6 +186,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     try {
       const exported = await exportSession();
       if (exported) setStatus("XLSX подготовлен к скачиванию.");
+    } catch (error) {
+      setStatus(error.message);
     } finally {
       setBusy(false);
     }

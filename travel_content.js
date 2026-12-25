@@ -78,7 +78,7 @@
       default:
         return;
     }
-    const key = [message.run_id, message.object_key, message.attempt, message.assigned_at].join(":");
+    const key = [message.run_id, message.object_key, message.attempt, message.assigned_at].join(":") + ":" + (message.assignment_id || 0);
     if (activeRequest?.key !== key) {
       activeRequest = {
         key,

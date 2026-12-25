@@ -305,10 +305,12 @@
     $("btnResume").textContent = fromFile ? "Продолжить досбор" : "Продолжить";
     $("btnResume").disabled = fromFile
       ? (jobLocked && job.source !== "xlsx") || !["paused", "blocked", "stopped"].includes(state.xlsx_queue?.status)
-      : !["paused", "blocked", "stopped"].includes(job.status);
+      : source !== job.source || !["paused", "blocked", "stopped"].includes(job.status);
     $("btnStop").disabled = !["running", "paused", "blocked"].includes(job.status);
-    $("btnForceReset").disabled = job.status === "idle" && !total && !state.result_count;
-    $("btnRetry").disabled = !(totals.error || totals.captcha || totals.rate_limited);
+    $("btnForceReset").disabled = fromFile ? !savedFile : job.status === "idle" && !total && !state.result_count;
+    const retryable = source === job.source ? totals.error || totals.captcha || totals.rate_limited
+      : fromFile ? state.xlsx_queue?.errors : 0;
+    $("btnRetry").disabled = job.status === "running" || !retryable;
     $("btnExport").disabled = fromFile ? !state.xlsx_queue?.total : !state.base_count;
 
     const blockedWorker = job.workers?.find((worker) => ["captcha", "rate_limited"].includes(worker.status));
@@ -554,7 +556,9 @@
     }
 
     const fields = Object.keys(detailRow({}, {}));
-    if ([...byRow.values()].some((task) => task.source === "travel")) fields.push("Характеристики номеров");
+    if ([...byRow.values()].some((task) => task.source === "travel")) {
+      fields.push(...Object.keys(travelOfferFields({}, {})));
+    }
     const columns = new Map();
     const added = [];
     for (const name of fields) {
@@ -579,7 +583,14 @@
       const link = sheet[cellAddress(r, linkColumn)];
       const detail = task ? results[task.object_key] || task : {};
       const row = task ? detailRow({ source: task.source }, detail) : {};
-      if (task?.source === "travel") row["Характеристики номеров"] = travelOfferFields({}, detail)["Характеристики номеров"];
+      if (task?.source === "travel") {
+        const params = new URL(task.url).searchParams;
+        Object.assign(row, travelOfferFields({}, { ...detail, travel_offer: {
+          checkin: params.get("checkinDate"), checkout: params.get("checkoutDate"),
+          adults: params.get("adults"), rooms: params.get("roomCount"),
+          children_ages: params.get("childrenAges"), ...detail.travel_offer
+        }}));
+      }
       const coordinates = validCoordinatePair(detail.lat, detail.lon);
       row["Широта"] = coordinates?.lat;
       row["Долгота"] = coordinates?.lon;
@@ -796,19 +807,19 @@
     });
     $("btnPause").addEventListener("click", () => runAction("ENRICHMENT_PAUSE", {}, "\u041eче\u0440е\u0434\u044c \u043d\u0430 \u043f\u0430\u0443\u0437е"));
     $("btnResume").addEventListener("click", () => runAction("ENRICHMENT_RESUME", { source: selectedSource(), area: workArea() }, "\u041e\u0447\u0435\u0440е\u0434\u044c \u043f\u0440од\u043e\u043b\u0436\u0435на"));
-    $("btnRetry").addEventListener("click", () => runAction("ENRICHMENT_RETRY_ERRORS", { area: workArea() }, "\u041e\u0448\u0438\u0431\u043a\u0438 \u0432е\u0440\u043dу\u0442ы \u0432 \u043e\u0447\u0435р\u0435\u0434ь"));
+    $("btnRetry").addEventListener("click", () => runAction("ENRICHMENT_RETRY_ERRORS", { source: selectedSource(), area: workArea() }, "\u041e\u0448\u0438\u0431\u043a\u0438 \u0432е\u0440\u043dу\u0442ы \u0432 \u043e\u0447\u0435р\u0435\u0434ь"));
     $("btnStop").addEventListener("click", () => {
       if (confirm("\u041e\u0441\u0442\u0430\u043d\u043e\u0432ить досбор и закрыть рабочие вкладки?")) runAction("ENRICHMENT_STOP", {}, "\u0414\u043e\u0441б\u043e\u0440 \u043eстановлен");
     });
     $("btnForceReset").addEventListener("click", () => {
-      if (lastState?.job.source === "xlsx") {
+      if (selectedSource() === "xlsx") {
         if (confirm("Сбросить очередь и результаты досбора из XLSX?")) {
           runAction("ENRICHMENT_FORCE_RESET", { importOnly: true }, "Досбор из XLSX сброшен");
         }
         return;
       }
-      if (confirm("Принудительно закрыть рабочие вкладки и удалить очередь вместе с результатами досбора? Базовые карточки и URL останутся в основной сессии.")) {
-        runAction("ENRICHMENT_FORCE_RESET", {}, "Досбор полностью сброшен. Можно запускать новое задание");
+      if (confirm("Сбросить досбор по карте? Базовые карточки, очередь XLSX и её результаты сохранятся.")) {
+        runAction("ENRICHMENT_FORCE_RESET", {}, "Досбор по карте сброшен. Можно запускать новое задание");
       }
     });
     $("btnOpenWorker").addEventListener("click", () => runAction("ENRICHMENT_OPEN_WORKER", { worker_id: $("btnOpenWorker").dataset.workerId }, "\u0412\u043a\u043b\u0430дк\u0430 \u043eткрыта"));

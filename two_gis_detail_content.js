@@ -74,7 +74,7 @@
       return;
     }
     if (message?.type !== "ENRICHMENT_PARSE_DETAIL" || message?.source !== "2gis") return;
-    const requestKey = `${message.run_id || ""}:${message.object_key || ""}:${message.attempt || ""}`;
+    const requestKey = `${message.run_id || ""}:${message.object_key || ""}:${message.attempt || ""}` + ":" + (message.assignment_id || 0);
     if (!activeRequest || activeRequest.key !== requestKey) {
       activeRequest = { key: requestKey, promise: parseTask(message).catch((error) => ({ ok: false, status: "error", error: String(error?.message || error), url: location.href })) };
     }

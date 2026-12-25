@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.15.0"
+  [string]$Version = "1.15.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,6 +56,7 @@ $files = @(
   "geo/sql-wasm-browser.js",
   "geo/sql-wasm-browser.wasm",
   "session_log.js",
+  "session_export.js",
   "overlay.js",
   "google_content.js",
   "travel_parser.js",
@@ -115,6 +116,7 @@ foreach ($file in $files) {
   Copy-Item -LiteralPath $source -Destination $destination
 }
 
+New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 Compress-Archive -Path (Join-Path $stageRoot "*") -DestinationPath $zipPath -CompressionLevel Optimal
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem

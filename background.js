@@ -18,7 +18,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     return next;
   }
 
-  const nowIso = () => new Date().toISOString();
+  const nowIso = () => new Date(Date.now()).toISOString();
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function validCoordinatePair(latValue, lonValue) {
@@ -130,13 +130,17 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         const hotelId = travelHotelId(sourceUrl);
         if (!hotelId) return "";
         const detailUrl = new URL(`/hotels/${hotelId}/`, sourceUrl.origin);
-        const offer = object.travel_offer;
-        if (!offer || !/^\d{4}-\d{2}-\d{2}$/.test(offer.checkin) || !/^\d{4}-\d{2}-\d{2}$/.test(offer.checkout)) return detailUrl.href;
-        detailUrl.searchParams.set("checkinDate", offer.checkin);
-        detailUrl.searchParams.set("checkoutDate", offer.checkout);
-        if (/^\d{1,2}$/.test(offer.adults)) detailUrl.searchParams.set("adults", offer.adults);
-        if (/^\d{1,2}$/.test(offer.rooms)) detailUrl.searchParams.set("roomCount", offer.rooms);
-        if (/^\d{1,2}(?:,\d{1,2})*$/.test(offer.children_ages)) detailUrl.searchParams.set("childrenAges", offer.children_ages);
+        const offer = object.travel_offer || {};
+        for (const [param, field, pattern] of [
+          ["checkinDate", "checkin", /^\d{4}-\d{2}-\d{2}$/],
+          ["checkoutDate", "checkout", /^\d{4}-\d{2}-\d{2}$/],
+          ["adults", "adults", /^\d{1,2}$/],
+          ["roomCount", "rooms", /^\d{1,2}$/],
+          ["childrenAges", "children_ages", /^\d{1,2}(?:,\d{1,2})*$/]
+        ]) {
+          const value = offer[field] ?? sourceUrl.searchParams.get(param);
+          if (pattern.test(value)) detailUrl.searchParams.set(param, value);
+        }
         return detailUrl.href;
       }
       if (object.source === "yandex") {
@@ -165,7 +169,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   }
 
   function publicState(job, resultCount, baseCount, savedCounts) {
-    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.0" };
+    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.1" };
   }
 
   async function getState() {
@@ -185,7 +189,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     if (xlsxJob) {
       saved.xlsx = Object.keys(xlsxJob.tasks).filter((key) => results[key]?.status === "success").length;
     }
-    return { ...publicState(job, Object.keys(results).filter((key) => key.startsWith("xlsx:") === (job.source === "xlsx")).length, baseCount, saved), xlsx_queue: xlsxJob ? { total: xlsxJob.totals.total, status: xlsxJob.status } : null };
+    return { ...publicState(job, Object.keys(results).filter((key) => key.startsWith("xlsx:") === (job.source === "xlsx")).length, baseCount, saved), xlsx_queue: xlsxJob ? { total: xlsxJob.totals.total, status: xlsxJob.status, errors: xlsxJob.totals.error || 0 } : null };
   }
 
   async function ensureWatchdog(active) {
@@ -193,6 +197,32 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       if (active) await api.alarms.create(WATCHDOG_ALARM, { periodInMinutes: 0.5 });
       else await api.alarms.clear(WATCHDOG_ALARM);
     } catch {}
+  }
+
+  function cardIdentity(parsed) {
+    const yandex = /(^|\.)(yandex\.(ru|com)|ya\.ru)$/i.test(parsed.hostname);
+    const gis = /(^|\.)2gis\.(ru|com)$/i.test(parsed.hostname);
+    const travel = parsed.hostname === "travel.yandex.ru";
+    const source = travel ? "travel" : yandex ? "yandex" : gis ? "2gis" : "";
+    const orgId = travel ? travelHotelId(parsed)
+      : yandex && parsed.pathname.startsWith("/maps/") ? orgIdFromYandexUrl(parsed.href)
+      : gis ? parsed.pathname.match(/\/(?:firm|geo)\/(\d{10,})(?:\/|$)/i)?.[1] : "";
+    return { source, orgId };
+  }
+
+  // A tab can still emit READY or complete for the previous document after reassignment.
+  function matchesCard(task, page) {
+    let url;
+    try { url = new URL(page.url); } catch { return false; }
+    const { source, orgId } = cardIdentity(url);
+    if (!orgId || source !== task.source || orgId !== String(task.org_id)) return false;
+    if ((page.source && page.source !== source) || (page.org_id && String(page.org_id) !== orgId)) return false;
+    if (source === "travel") {
+      for (const [name, value] of new URL(task.url).searchParams) {
+        if (url.searchParams.get(name) !== value) return false;
+      }
+    }
+    return true;
   }
 
   function importedObjects(links, runId) {
@@ -203,15 +233,11 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       try { parsed = new URL(url); } catch { continue; }
       if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || parsed.port) continue;
       parsed.protocol = "https:";
-      const yandex = /(^|\.)(yandex\.(ru|com)|ya\.ru)$/i.test(parsed.hostname);
-      const gis = /(^|\.)2gis\.(ru|com)$/i.test(parsed.hostname);
-      const travel = parsed.hostname === "travel.yandex.ru";
-      const source = travel ? "travel" : yandex ? "yandex" : gis ? "2gis" : "";
-      const orgId = travel ? travelHotelId(parsed)
-        : yandex && parsed.pathname.startsWith("/maps/") ? orgIdFromYandexUrl(parsed.href)
-        : gis ? parsed.pathname.match(/\/(?:firm|geo)\/(\d{10,})(?:\/|$)/i)?.[1] : "";
+      const { source, orgId } = cardIdentity(parsed);
+      const travel = source === "travel";
       if (!source || !orgId) continue;
-      const key = `xlsx:${runId}:${source}:${orgId}`;
+      const offer = travel ? new URL(detailUrlForObject({source, url: parsed.href})).search : "";
+      const key = ["xlsx", runId, source, orgId + offer].join(":");
       const object = objects[key] ||= { source, org_id: orgId, url: parsed.href, rows: [] };
       object.rows.push(row);
     }
@@ -255,8 +281,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
           object_key: objectKey,
           source: object.source,
           ...(workbook ? { rows: object.rows } : {}),
-          org_id: object.source === "travel" ? travelHotelId(new URL(detailUrl))
-            : String(object.org_id || orgIdFromYandexUrl(object.url) || ""),
+          org_id: cardIdentity(new URL(detailUrl)).orgId,
           title: String(object.title || ""),
           url: detailUrl,
           original_url: String(object.url || ""),
@@ -400,7 +425,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         nextLaunchAt = 0;
       }
       const now = Date.now();
-      const readyTasks = Object.values(job.tasks).filter((task) => task.status === "queued" && Number(task.next_attempt_at || 0) <= now);
+      const readyTasks = Object.values(job.tasks).filter((task) => task.status === "queued" && !task.deferred && Number(task.next_attempt_at || 0) <= now);
       const assignments = [];
       const idleWorkers = job.workers.filter((worker) => !worker.current_object_key && worker.status === "idle");
       if (readyTasks.length && idleWorkers.length && now < nextLaunchAt) {
@@ -433,6 +458,8 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         task.attempts += 1;
         task.assigned_worker = worker.worker_id;
         task.assigned_at = nowIso();
+        // A resume can reuse both the attempt number and the same millisecond.
+        task.assignment_id = (task.assignment_id || 0) + 1;
         firstActivationByWorker.delete(worker.worker_id);
         task.error = "";
         setWorkerStage(worker, "navigating");
@@ -453,10 +480,11 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       }
 
       const hasActive = job.workers.some((worker) => worker.current_object_key);
-      const hasQueued = Object.values(job.tasks).some((task) => task.status === "queued");
+      const hasQueued = Object.values(job.tasks).some((task) => task.status === "queued" && !task.deferred);
       if (!hasActive && !hasQueued) {
         const hasBlock = Object.values(job.tasks).some((task) => ["captcha", "rate_limited"].includes(task.status));
-        job.status = hasBlock ? "blocked" : "completed";
+        const deferred = Object.values(job.tasks).some(task => task.deferred);
+        job.status = hasBlock ? "blocked" : deferred ? "stopped" : "completed";
         job.completed_at = nowIso();
       }
       await saveJob(job);
@@ -472,13 +500,13 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
           object_key: assignment.task.object_key,
           worker_id: assignment.task.assigned_worker,
           attempt: assignment.task.attempts,
-          assigned_at: assignment.task.assigned_at
+          assignment_id: assignment.task.assignment_id, assigned_at: assignment.task.assigned_at
         }, String(error?.message || error));
       }
     }
     if (!assignments.length) {
       const job = await loadJob();
-      if (job.status === "completed") {
+      if (job.status === "completed" || (job.status === "stopped" && Object.values(job.tasks).some(t => t.deferred) && !pendingStops)) {
         await ensureWatchdog(false);
         const { closed } = await closeRotationWindows(job.run_id);
         const completedTabs = job.workers.map((worker) => worker.tab_id).filter(Number.isInteger);
@@ -489,29 +517,17 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     }
   }
 
-  async function markWaiting(tabId) {
-    await serial(async () => {
-      const job = await loadJob();
-      const worker = job.workers.find((item) => item.tab_id === tabId);
-      const task = worker && job.tasks[worker.current_object_key];
-      if (task?.status === "navigating") {
-        task.status = "waiting_dom";
-        setWorkerStage(worker, "waiting_dom");
-        await saveJob(job);
-      }
-    });
-  }
-
   const pendingParses = new Map();
 
-  async function dispatchForTab(tabId, allowRepeat = false) {
+  async function dispatchForTab(tabId, page, documentId) {
     const payload = await serial(async () => {
       const job = await loadJob();
       const worker = job.workers.find((item) => item.tab_id === tabId);
       if (!worker?.current_object_key || !["running", "paused"].includes(job.status)) return null;
       const task = job.tasks[worker.current_object_key];
-      if (!task || (task.status === "parsing" && !allowRepeat) || !ACTIVE_TASK_STATES.has(task.status)) return null;
-      const key = [job.run_id, task.object_key, task.attempts, task.assigned_at].join(":");
+      if (!task || (task.status === "parsing" && !page.ready) || !ACTIVE_TASK_STATES.has(task.status)) return null;
+      if (!matchesCard(task, page)) return null;
+      const key = [job.run_id, task.object_key, task.attempts, task.assigned_at, task.assignment_id].join(":");
       if (pendingParses.get(tabId) === key) return null;
       task.status = "parsing";
       setWorkerStage(worker, "parsing");
@@ -526,14 +542,20 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         org_id: task.org_id,
         source: task.source || job.source || "yandex",
         attempt: task.attempts,
-        assigned_at: task.assigned_at,
+        assignment_id: task.assignment_id, assigned_at: task.assigned_at,
         timeout_ms: job.settings.timeout_ms
       };
     });
     if (!payload) return;
 
     try {
-      const response = await api.tabs.sendMessage(tabId, payload);
+      const response = await api.tabs.sendMessage(tabId, payload, documentId ? { documentId } : { frameId: 0 });
+      const result = response?.result;
+      if ((result?.org_id && String(result.org_id) !== String(payload.org_id)) ||
+          (result?.source && result.source !== payload.source)) {
+        await finishWithError(payload, "Получены данные другой карточки");
+        return;
+      }
       if (response?.ok && response?.result) await finishSuccess(payload, response.result, response.timings);
       else if (response?.status === "captcha") await finishCaptcha(payload, response.url || "");
       else if (response?.status === "rate_limited") await finishRateLimited(payload, response.url || "", response.error || "");
@@ -560,7 +582,31 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     if (job.run_id !== assignment.run_id) return null;
     const task = job.tasks[assignment.object_key];
     return task && ACTIVE_TASK_STATES.has(task.status) && task.assigned_worker === assignment.worker_id &&
-      task.attempts === assignment.attempt && task.assigned_at === assignment.assigned_at ? task : null;
+      task.assignment_id === assignment.assignment_id && task.attempts === assignment.attempt && task.assigned_at === assignment.assigned_at ? task : null;
+  }
+
+  // Keep the last known values when an otherwise successful page is sparse.
+  function mergeDetails(previous, fresh) {
+    if (!["success", "partial"].includes(previous?.status)) return fresh;
+    function merge(old, value) {
+      if (value == null || (typeof value === "string" && ["", "--"].includes(value.trim())) ||
+          (Array.isArray(value) && !value.length)) return old ?? value;
+      if (typeof value !== "object" || Array.isArray(value)) return value;
+      const out = { ...old };
+      for (const [key, next] of Object.entries(value)) {
+        if (key !== "__proto__") out[key] = merge(old?.[key], next);
+      }
+      return out;
+    }
+    const merged = merge(previous, fresh);
+    for (const k of ["error", "last_attempt_status", "last_attempt_error"]) delete merged[k];
+    const pair = validCoordinatePair(fresh.lat, fresh.lon) || validCoordinatePair(previous.lat, previous.lon);
+    if (pair) Object.assign(merged, pair);
+    else { delete merged.lat; delete merged.lon; }
+    if (previous.feature_state === "collected" && fresh.feature_state !== "collected") {
+      merged.feature_state = "collected";
+    }
+    return merged;
   }
 
   async function finishSuccess(assignment, result, timings) {
@@ -570,7 +616,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       const task = matchingAssignment(job, assignment);
       if (!task) return;
       results[objectKey] = {
-        ...result,
+        ...mergeDetails(results[objectKey], result),
         object_key: objectKey,
         status: "success",
         attempts: task.attempts,
@@ -713,23 +759,47 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     });
   }
 
+  function prepareContinuation(job) {
+    if (["blocked", "paused"].includes(job.status)) {
+      for (const worker of job.workers) {
+        const task = job.tasks[worker.current_object_key];
+        if (task && ACTIVE_TASK_STATES.has(task.status)) {
+          requeueWorkerTask(job, worker, "Повтор после паузы", true);
+        }
+      }
+    }
+    if (job.status === "stopped") {
+      for (const task of Object.values(job.tasks)) delete task.deferred;
+    }
+  }
+
+  async function selectedJob(source) {
+    let job = await loadJob();
+    if (source === "xlsx" && job.source !== "xlsx") {
+      if (["running", "paused", "blocked"].includes(job.status)) {
+        throw new Error("Сначала завершите текущий досбор.");
+      }
+      const imported = await storageGet(IMPORT_KEY);
+      if (!imported?.job || imported.job.run_id !== imported.runId) {
+        throw new Error("Нет сохранённой очереди XLSX.");
+      }
+      job = normalizeJob(imported.job);
+      for (const worker of job.workers) worker.tab_id = null;
+    }
+    if (source && job.source !== source) throw new Error("Выберите источник сохранённой очереди.");
+    return job;
+  }
+
   async function resumeJob(source, area, sender) {
     const result = await serial(async () => {
-      let job = await loadJob();
-      if (source === "xlsx" && job.source !== "xlsx") {
-        if (["running", "paused", "blocked"].includes(job.status)) {
-          throw new Error("Сначала завершите текущий досбор.");
-        }
-        const imported = await storageGet(IMPORT_KEY);
-        if (!imported?.job || imported.job.run_id !== imported.runId) {
-          throw new Error("Нет сохранённой очереди XLSX.");
-        }
-        job = normalizeJob(imported.job);
-        for (const worker of job.workers) worker.tab_id = null;
-      }
+      const job = await selectedJob(source);
       if (!["paused", "blocked", "stopped"].includes(job.status)) throw new Error("\u042d\u0442\u0443 \u043e\u0447\u0435\u0440\u0435\u0434\u044c \u043d\u0435\u043b\u044c\u0437\u044f \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0438\u0442\u044c");
+      prepareContinuation(job);
       for (const task of Object.values(job.tasks)) {
         if (["captcha", "rate_limited"].includes(task.status)) {
+          task.attempts = Math.max(0, task.attempts - 1);
+          task.completed_at = "";
+          task.next_attempt_at = 0;
           task.status = "queued";
           task.error = "";
           task.assigned_worker = "";
@@ -800,28 +870,33 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   }
 
   async function forceResetEnrichment(importOnly) {
-    const tabIds = await serial(async () => {
+    return serial(async () => {
       const job = await loadJob();
-      const ids = job.workers.map((worker) => worker.tab_id).filter(Number.isInteger);
-      const freshJob = emptyJob();
-      if (importOnly && job.source !== "xlsx") throw new Error("Текущая очередь создана из базовой сессии");
-      const results = importOnly ? Object.fromEntries(Object.entries(await loadResults()).filter(([key]) => !key.startsWith("xlsx:"))) : {};
-      await storageSetMany({ [JOB_KEY]: freshJob, [RESULTS_KEY]: results, [IMPORT_KEY]: null });
-      return ids;
+      const results = Object.fromEntries(Object.entries(await loadResults())
+        .filter(([key]) => key.startsWith("xlsx:") !== importOnly));
+      const resetCurrent = (job.source === "xlsx") === importOnly;
+      const patch = { [RESULTS_KEY]: results };
+      if (importOnly) patch[IMPORT_KEY] = null;
+      if (resetCurrent) patch[JOB_KEY] = emptyJob();
+      await storageSetMany(patch);
+      if (resetCurrent) {
+        const { closed } = await closeRotationWindows(job.run_id);
+        const ids = job.workers.map(w => w.tab_id).filter(id => Number.isInteger(id) && !closed.has(id));
+        await Promise.allSettled(ids.map(id => api.tabs.remove(id)));
+        await ensureWatchdog(false);
+      }
+      return { ok: true, ...(await getState()) };
     });
-
-    if (tabIds.length) {
-      try { await api.tabs.remove(tabIds); } catch {}
-    }
-    await ensureWatchdog(false);
-    return { ok: true, ...(await getState()) };
   }
 
-  async function retryErrors(area, sender) {
+  async function retryErrors(area, sender, source) {
     await serial(async () => {
-      const job = await loadJob();
+      const job = await selectedJob(source);
+      if (job.status === "running") throw new Error("Сначала приостановите досбор.");
+      prepareContinuation(job);
       let changed = 0;
       for (const task of Object.values(job.tasks)) {
+        if (task.status === "queued") task.deferred = true;
         if (["error", "captcha", "rate_limited"].includes(task.status)) {
           task.status = "queued";
           const worker = job.workers.find((item) => item.current_object_key === task.object_key);
@@ -1244,7 +1319,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       case "ENRICHMENT_RESUME": return resumeJob(message.source, message.area, sender);
       case "ENRICHMENT_STOP": return stopJob();
       case "ENRICHMENT_FORCE_RESET": return forceResetEnrichment(message.importOnly === true);
-      case "ENRICHMENT_RETRY_ERRORS": return retryErrors(message.area, sender);
+      case "ENRICHMENT_RETRY_ERRORS": return retryErrors(message.area, sender, message.source);
       case "SESSION_INIT": return serial(async()=>{
         if (!(await storageGet(SESSION_KEY))) return MapsSessionLog.reset(message.fresh);
         return {ok:true};
@@ -1269,7 +1344,11 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       });
       case "ENRICHMENT_OPEN_WORKER": return openWorker(message.worker_id, message.object_key);
       case "ENRICHMENT_WORKER_READY":
-        if (sender?.tab?.id) await dispatchForTab(sender.tab.id, true);
+        if (sender?.tab?.id && !sender.frameId) {
+          await dispatchForTab(sender.tab.id, {
+            ready: true, source: message.source, org_id: message.org_id, url: sender.url || message.url
+          }, sender.documentId);
+        }
         return { ok: true };
       default: return null;
     }
@@ -1292,7 +1371,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     if (!task || task.source !== "travel") return false;
     await finishCaptcha({
       run_id: job.run_id, object_key: task.object_key, worker_id: worker.worker_id,
-      assigned_at: task.assigned_at, attempt: task.attempts
+      assignment_id: task.assignment_id, assigned_at: task.assigned_at, attempt: task.attempts
     }, task.url);
     return true;
   }
@@ -1302,8 +1381,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     (async () => {
       if (await pauseAtTravelChallenge(tabId, changeInfo.url || tab?.url)) return;
       if (changeInfo.status === "complete") {
-        await markWaiting(tabId);
-        await dispatchForTab(tabId);
+        await dispatchForTab(tabId, { url: tab?.url || changeInfo.url });
       }
     })().catch(() => {});
   });

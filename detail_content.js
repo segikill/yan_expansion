@@ -217,7 +217,7 @@
     }
     if (message?.type !== "ENRICHMENT_PARSE_DETAIL") return;
 
-    const requestKey = `${message.run_id || ""}:${message.object_key || ""}:${message.attempt || ""}:${message.assigned_at || ""}`;
+    const requestKey = `${message.run_id || ""}:${message.object_key || ""}:${message.attempt || ""}:${message.assigned_at || ""}` + ":" + (message.assignment_id || 0);
     if (!activeRequest || activeRequest.key !== requestKey) {
       activeRequest = {
         key: requestKey,
