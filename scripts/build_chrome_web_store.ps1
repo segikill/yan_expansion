@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.15.2"
+  [string]$Version = "1.15.3"
 )
 
 $ErrorActionPreference = "Stop"
@@ -73,6 +73,7 @@ $files = @(
   "enrichment.css",
   "enrichment.js",
   "enrichment-summary.html",
+  "worker-start.html",
   "enrichment-summary.js",
   "xlsx.full.min.js",
   "THIRD_PARTY_NOTICES.md"

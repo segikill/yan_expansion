@@ -183,7 +183,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   }
 
   function publicState(job, resultCount, baseCount, savedCounts) {
-    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.2" };
+    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.15.3" };
   }
 
   async function getState() {
@@ -344,7 +344,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
 
     await ensureWatchdog(true);
     const opened = await restoreWorkingLayout(area, sender);
-    await pump();
+    await pump(true);
     return { ok: true, state: await getState(), ...opened };
   }
 
@@ -409,10 +409,29 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   let launchRunId = "";
   let launchTimer;
 
-  async function pump() {
+  let wakeAt = 0;
+  function schedulePump(at) {
+    if (launchTimer && wakeAt <= at) return;
+    clearTimeout(launchTimer);
+    wakeAt = at;
+    launchTimer = setTimeout(() => {
+      launchTimer = undefined;
+      pump().catch(() => {});
+    }, Math.max(0, at - Date.now()));
+  }
+
+  async function pump(checkTabs = false) {
+    let finished;
     const assignments = await serial(async () => {
       const job = await loadJob();
-      if (job.status !== "running") return [];
+      if (job.status !== "running" || pendingStops) return [];
+      let changed = false;
+      // onRemoved handles normal closures. Reconcile after a worker restart or missed event.
+      const audit = checkTabs || launchRunId !== job.run_id;
+      const missing = new Set();
+      if (audit) await Promise.all(job.workers.map(async ({tab_id}) => {
+        if (tab_id && !await tabExists(tab_id)) missing.add(tab_id);
+      }));
 
       const staleAfter = job.settings.timeout_ms + 45000;
       for (const worker of job.workers) {
@@ -420,10 +439,12 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
           const task = job.tasks[worker.current_object_key];
           const assignedAt = Date.parse(task?.assigned_at || "") || 0;
           if (task && ACTIVE_TASK_STATES.has(task.status) && assignedAt && Date.now() - assignedAt > staleAfter) {
+            changed = true;
             requeueWorkerTask(job, worker, "\u041f\u0440\u0435\u0432\u044b\u0448\u0435\u043d \u0442\u0430\u0439м\u0430ут ф\u043e\u043d\u043e\u0432\u043e\u0439 \u0432\u043a\u043b\u0430\u0434\u043a\u0438");
           }
         }
-        if (worker.tab_id && !(await tabExists(worker.tab_id))) {
+        if (missing.has(worker.tab_id)) {
+          changed = true;
           requeueWorkerTask(job, worker, "\u0424\u043e\u043d\u043e\u0432\u0430\u044f \u0432\u043a\u043b\u0430\u0434\u043a\u0430 \u0431\u044b\u043b\u0430 \u0437\u0430\u043a\u0440\u044b\u0442\u0430");
           worker.tab_id = null;
         }
@@ -436,18 +457,24 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         nextLaunchAt = 0;
       }
       const now = Date.now();
-      const readyTasks = Object.values(job.tasks).filter((task) => task.status === "queued" && !task.deferred && Number(task.next_attempt_at || 0) <= now);
       const assignments = [];
-      const idleWorkers = job.workers.filter((worker) => !worker.current_object_key && worker.status === "idle");
-      if (readyTasks.length && idleWorkers.length && now < nextLaunchAt) {
-        if (!launchTimer) {
-          launchTimer = setTimeout(() => {
-            launchTimer = undefined;
-            pump().catch(() => {});
-          }, nextLaunchAt - now);
+      const idleWorkers = job.workers.filter(worker => !worker.current_object_key && worker.status === "idle");
+      const capacity = Math.min(launchBatchSize, idleWorkers.length);
+      const readyTasks = [];
+      let earliest = Infinity;
+      let deferred = false;
+      if (capacity) {
+        for (const key in job.tasks) {
+          const task = job.tasks[key];
+          if (task.status !== "queued") continue;
+          if (task.deferred) { deferred = true; continue; }
+          const due = Number(task.next_attempt_at || 0);
+          if (due > now) earliest = Math.min(earliest, due);
+          else readyTasks.push(task);
+          if (readyTasks.length > capacity) break;
         }
       }
-      const batchSize = now >= nextLaunchAt ? Math.min(launchBatchSize, idleWorkers.length, readyTasks.length) : 0;
+      const batchSize = now >= nextLaunchAt ? Math.min(capacity, readyTasks.length) : 0;
       for (let index = 0; index < batchSize; index++) {
         const worker = idleWorkers[index];
         const task = readyTasks[index];
@@ -482,27 +509,22 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
 
       if (assignments.length) {
         nextLaunchAt = Date.now() + (job.workers.length > launchBatchSize ? launchIntervalMs : 0);
-        if (idleWorkers.length > batchSize && readyTasks.length > batchSize && !launchTimer) {
-          launchTimer = setTimeout(() => {
-            launchTimer = undefined;
-            pump().catch(() => {});
-          }, launchIntervalMs);
-        }
       }
-
-      const hasActive = job.workers.some((worker) => worker.current_object_key);
-      const hasQueued = Object.values(job.tasks).some((task) => task.status === "queued" && !task.deferred);
-      if (!hasActive && !hasQueued) {
-        const hasBlock = Object.values(job.tasks).some((task) => ["captcha", "rate_limited"].includes(task.status));
-        const deferred = Object.values(job.tasks).some(task => task.deferred);
+      const more = readyTasks.length > batchSize;
+      if (idleWorkers.length > batchSize && (more || earliest < Infinity)) {
+        schedulePump(Math.max(nextLaunchAt, more ? now : earliest));
+      }
+      if (!more && earliest === Infinity && !job.workers.some(worker => worker.current_object_key)) {
+        const hasBlock = Object.values(job.tasks).some(task => ["captcha","rate_limited"].includes(task.status));
         job.status = hasBlock ? "blocked" : deferred ? "stopped" : "completed";
         job.completed_at = nowIso();
+        finished = job;
       }
-      await saveJob(job);
+      if (changed || finished || assignments.length) await saveJob(job);
       return assignments;
     });
 
-    for (const assignment of assignments) {
+    await Promise.all(assignments.map(async assignment => {
       try {
         await api.tabs.update(assignment.tab_id, { url: assignment.task.url, active: false });
       } catch (error) {
@@ -514,10 +536,10 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
           assignment_id: assignment.task.assignment_id, assigned_at: assignment.task.assigned_at
         }, String(error?.message || error));
       }
-    }
-    if (!assignments.length) {
-      const job = await loadJob();
-      if (job.status === "completed" || (job.status === "stopped" && Object.values(job.tasks).some(t => t.deferred) && !pendingStops)) {
+    }));
+    if (finished) {
+      const job = finished;
+      if (job.status === "completed" || (job.status === "stopped" && !pendingStops)) {
         await ensureWatchdog(false);
         const { closed } = await closeRotationWindows(job.run_id);
         const completedTabs = job.workers.map((worker) => worker.tab_id).filter(Number.isInteger);
@@ -715,12 +737,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
       }
       await saveJob(job);
     });
-    await sleep(50);
     await pump();
-    const job = await loadJob();
-    if (job.status === "running" && job.totals.queued) {
-      setTimeout(() => pump().catch(() => {}), job.settings.delay_ms + 50);
-    }
   }
 
   async function finishCaptcha(assignment, url) {
@@ -832,7 +849,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     });
     await ensureWatchdog(true);
     const opened = await restoreWorkingLayout(area, sender);
-    await pump();
+    await pump(true);
     return { ...result, ...opened };
   }
 
@@ -845,7 +862,10 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     return serial(async () => {
       const job = await loadJob();
       const tabIds = job.workers.map((worker) => worker.tab_id).filter(Number.isInteger);
-      for (const worker of job.workers) requeueWorkerTask(job, worker, "Остановлено пользователем", true);
+      for (const worker of job.workers) {
+        requeueWorkerTask(job, worker, "Остановлено пользователем", true);
+        worker.tab_id = null;
+      }
       job.status = "stopped";
       job.completed_at = nowIso();
       await saveJob(job);
@@ -934,7 +954,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     });
     await ensureWatchdog(true);
     const opened = await restoreWorkingLayout(area, sender);
-    await pump();
+    await pump(true);
     return { ok: true, ...opened };
   }
 
@@ -1038,12 +1058,23 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
   let rotation;
   const rotationDwellMs = 900;
 
+  const placeholderUrl = api.runtime.getURL("worker-start.html");
   async function takeWindowPlaceholder(lane) {
     const id = lane.placeholderTabId;
     if (!Number.isInteger(id)) return null;
     lane.placeholderTabId = null;
     const tab = await api.tabs.get(id).catch(() => null);
-    if (tab?.windowId === lane.windowId && (tab.pendingUrl || tab.url) === "about:blank") return tab;
+    if (tab?.windowId === lane.windowId) {
+      // Without the tabs permission Chromium can omit the URL even for our own page.
+      if ((tab.pendingUrl || tab.url) === placeholderUrl) return tab;
+      if (!tab.pendingUrl && !tab.url && api.runtime.getContexts) {
+        for (let i=0; i<5; i++) {
+          const contexts = await api.runtime.getContexts({tabIds:[id], documentUrls:[placeholderUrl]});
+          if (contexts.length) return tab;
+          await sleep(40);
+        }
+      }
+    }
     lane.ownedTabs.delete(id);
     return null;
   }
@@ -1125,7 +1156,6 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
         const worker = activeWorkers[(index + 1) % activeWorkers.length];
         previousWorkerId = worker.worker_id;
         try {
-          const tab = await api.tabs.get(worker.tab_id);
           if (rotation !== mode || mode.closing || pendingStops) break;
           const grouped = new Set((await api.tabs.query({ windowId: lane.windowId })).map(({ id }) => id));
           if (rotation !== mode || mode.closing || pendingStops) break;
@@ -1140,7 +1170,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
             }
           }
           if (rotation !== mode || mode.closing || pendingStops) break;
-          await api.tabs.update(tab.id, { active: true });
+          await api.tabs.update(worker.tab_id, { active: true });
           if (!mode.split) await api.windows.update(lane.windowId, { focused: true });
           const assignedAt = job.tasks[worker.current_object_key]?.assigned_at;
           if (assignedAt && !firstActivationByWorker.has(worker.worker_id)) {
@@ -1188,7 +1218,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     const lanes = [];
     try {
       for (let index = 0; index < siteCount; index++) {
-        const working = await api.windows.create({ ...bounds[index], type: "normal", url: "about:blank", focused: false });
+        const working = await api.windows.create({ ...bounds[index], type: "normal", url: placeholderUrl, focused: false });
         const [seed] = working.tabs?.length ? working.tabs : await api.tabs.query({ windowId: working.id });
         if (!seed) {
           await api.windows.remove(working.id).catch(() => {});
@@ -1403,17 +1433,18 @@ if (typeof importScripts === "function") importScripts("session_log.js", "releas
     serial(async () => {
       const job = await loadJob();
       const worker = job.workers.find((item) => item.tab_id === tabId);
-      if (!worker) return;
+      if (!worker || !["running", "paused", "blocked"].includes(job.status)) return;
       requeueWorkerTask(job, worker, "\u0424\u043e\u043d\u043e\u0432\u0430\u044f \u0432\u043a\u043b\u0430\u0434\u043a\u0430 \u0431\u044b\u043b\u0430 \u0437\u0430\u043a\u0440\u044b\u0442\u0430");
       worker.tab_id = null;
       await saveJob(job);
-    }).then(() => pump()).catch(() => {});
+      return job.status === "running";
+    }).then(run => run && pump()).catch(() => {});
   });
 
   api.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === WATCHDOG_ALARM) pump().catch(() => {});
+    if (alarm.name === WATCHDOG_ALARM) pump(true).catch(() => {});
   });
 
-  api.runtime.onStartup?.addListener(() => pump().catch(() => {}));
-  api.runtime.onInstalled?.addListener(() => pump().catch(() => {}));
+  api.runtime.onStartup?.addListener(() => pump(true).catch(() => {}));
+  api.runtime.onInstalled?.addListener(() => pump(true).catch(() => {}));
 })();
