@@ -31,12 +31,13 @@ function call(type,args={}){return new Promise(resolve=>listener({type,...args},
     assert.equal(s.saved_counts.yandex,11401);
   }
   console.log("10 polls",Math.round(performance.now()-start),"ms",reads,"reads");
-  const count=reads;
+  const count=reads, firstBatches=batches;
   batches=0;
   for(let i=600;i<612;i++)assert.ok((await call("SESSION_APPEND",{id:"s",seq:i,snapshot:{snapshot_id:"s"+i,source:"yandex"},rows:[{object_key:"yandex:"+i,source:"yandex",org_id:String(i+200000),url:"https://yandex.ru/maps/org/"+(i+200000)+"/"}]})).ok);
   assert.equal((await call("ENRICHMENT_GET_STATE")).base_count,11413);
   console.log("new batches read",batches);
   assert.ok(count<25);
+  assert.equal(firstBatches,600);
   assert.equal(batches,12);
   await call("SESSION_RESET",{fresh:{id:"new",objects:{},snapshots:[]}});
   assert.equal((await call("ENRICHMENT_GET_SUMMARY")).saved_counts.yandex,0);

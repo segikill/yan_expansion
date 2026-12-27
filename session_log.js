@@ -135,16 +135,36 @@
     return cached;
   }
   async function applyThrough(session,target) {
-    while ((session.seq || 0) < target) {
-      const first=(session.seq || 0)+1;
-      const part=Array.from({length:Math.min(48,target-first+1)},(_,i)=>key(session.id,first+i));
-      const stored=await api.storage.local.get(part);
-      // A concurrent reader may already have applied part of this range.
-      for (let i=0;i<part.length;i++) {
-        if (first+i <= session.seq) continue;
-        const batch=stored[part[i]];
-        if (!batch || !apply(session,batch)) return false;
+    // Keep at most 96 batches in flight. Consume in journal order even when
+    // the second read finishes first. Small tails still use a single read.
+    const start=(session.seq || 0)+1;
+    const size=48;
+    async function fetchPart(first) {
+      const part=Array.from({length:Math.min(size,target-first+1)},(_,i)=>key(session.id,first+i));
+      try {
+        return {part,stored:await api.storage.local.get(part)};
+      } catch (error) {
+        // A missing earlier batch can abandon this speculative read.
+        return {error};
       }
+    }
+    let pending;
+    try {
+      for(let first=start;first<=target;first+=size) {
+        const current=pending || fetchPart(first);
+        pending=first+size<=target ? fetchPart(first+size) : null;
+        const result=await current;
+        if ("error" in result) throw result.error;
+        const {part,stored}=result;
+        for(let i=0;i<part.length;i++){
+          if (first+i <= session.seq) continue;
+          const batch=stored[part[i]];
+          if (!batch || !apply(session,batch)) return false;
+        }
+      }
+    } finally {
+      // Drain an outstanding read before retrying a failed or stale session.
+      if (pending) await pending;
     }
     return true;
   }

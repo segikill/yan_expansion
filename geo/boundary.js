@@ -39,12 +39,33 @@
     canvas.style.cssText="position:fixed;pointer-events:none;z-index:999;contain:strict";
     canvas.hidden=true;
     document.documentElement.append(canvas);
-    let meta, rings, view, visible=true, last, generation=0;
-    function draw(){
+    let meta, rings, view, visible=true, last, generation=0, cached;
+    function buildPath({r,x,y,scale}) {
+      // Include nearby rings so panning across an edge needs no new projection.
+      const pad=Math.min(512,Math.max(r.width,r.height)*.4)+4;
+      const path=new Path2D();
+      for(const {xy:full,w,n,e,s,overview} of rings){
+        const xy=overview && scale<=256*2**15 ? overview : full;
+        const shift=Math.round(x-(w+e)/2);
+        const px=u=>(u+shift-x)*scale+r.width/2;
+        const py=v=>(v-y)*scale+r.height/2;
+        if(px(e)<-pad||px(w)>r.width+pad||py(s)<-pad||py(n)>r.height+pad)continue;
+        let a=px(xy[0]),b=py(xy[1]);
+        path.moveTo(a,b);
+        for(let i=2;i<xy.length-2;i+=2){
+          const u=px(xy[i]),v=py(xy[i+1]);
+          if(Math.abs(u-a)<.45 && Math.abs(v-b)<.45) continue;
+          path.lineTo(u,v);a=u;b=v;
+        }
+        path.closePath();
+      }
+      return {path,x,y,scale,width:r.width,height:r.height,pad};
+    }
+    function draw(moving=false){
       if(!visible||!rings||!view||document.hidden){canvas.hidden=true;return;}
       const {r,x,y,scale}=view;
       const d=Math.min(2,window.devicePixelRatio||1);
-      const key=[r.width,r.height,r.left,r.top,x,y,scale,d].join(",");
+      const key=[r.width,r.height,r.left,r.top,x,y,scale,d,moving].join(",");
       canvas.hidden=false;
       if(key===last)return;
       last=key;
@@ -53,34 +74,35 @@
       if(canvas.width!==width)canvas.width=width;
       if(canvas.height!==height)canvas.height=height;
       const ctx=canvas.getContext("2d");
-      ctx.setTransform(d,0,0,d,0,0);
-      ctx.clearRect(0,0,r.width,r.height);
-      ctx.lineJoin="round";
-      ctx.beginPath();
-      for(const {xy:full,w,n,e,s,overview} of rings){
-        const xy=overview && scale<=256*2**15 ? overview : full;
-        const shift=Math.round(x-(w+e)/2);
-        const px=u=>(u+shift-x)*scale+r.width/2;
-        const py=v=>(v-y)*scale+r.height/2;
-        if(px(e)<-3||px(w)>r.width+3||py(s)<-3||py(n)>r.height+3)continue;
-        let a=px(xy[0]),b=py(xy[1]);
-        ctx.moveTo(a,b);
-        for(let i=2;i<xy.length-2;i+=2){
-          const u=px(xy[i]),v=py(xy[i+1]);
-          if(Math.abs(u-a)<.45 && Math.abs(v-b)<.45) continue;
-          ctx.lineTo(u,v);a=u;b=v;
-        }
-        ctx.closePath();
+      let ratio=1,tx=0,ty=0;
+      // Rebuild at rest for the exact simplification threshold of the final zoom.
+      if(moving && cached){
+        ratio=scale/cached.scale;
+        tx=(cached.x-x)*scale+(r.width-cached.width*ratio)/2;
+        ty=(cached.y-y)*scale+(r.height-cached.height*ratio)/2;
+        const margin=cached.pad*ratio-3;
+        if(ratio<.65 || ratio>1.45 || tx>margin || ty>margin ||
+           tx+cached.width*ratio+margin<r.width || ty+cached.height*ratio+margin<r.height ||
+           (scale<=256*2**15)!==(cached.scale<=256*2**15)) cached=null;
       }
-      ctx.setLineDash([9,5]);
-      ctx.strokeStyle="#ffffffed";ctx.lineWidth=4;ctx.stroke();
-      ctx.strokeStyle="#ed640a";ctx.lineWidth=2.3;ctx.stroke();
+      if(!moving || !cached){
+        cached=buildPath(view);
+        ratio=1;tx=ty=0;
+      }
+      ctx.resetTransform();
+      ctx.clearRect(0,0,width,height);
+      ctx.setTransform(d*ratio,0,0,d*ratio,d*tx,d*ty);
+      ctx.lineJoin="round";
+      ctx.setLineDash([9/ratio,5/ratio]);
+      ctx.strokeStyle="#ffffffed";ctx.lineWidth=4/ratio;ctx.stroke(cached.path);
+      ctx.strokeStyle="#ed640a";ctx.lineWidth=2.3/ratio;ctx.stroke(cached.path);
     }
-    function schedule(v){
+    canvas.addEventListener("contextrestored",()=>{last=cached=null;draw();});
+    function schedule(v,moving=false){
       view=v;
       if(!meta)return;
-      if(!v||!visible){canvas.hidden=true;return;}
-      draw();
+      if(!v||!visible){canvas.hidden=true;last=cached=null;return;}
+      draw(moving);
     }
     function sync(){
       $("geoInfo").hidden=!meta;
@@ -95,7 +117,7 @@
     async function apply(data){
       const id=++generation;
       meta=data;
-      rings=last=null;
+      rings=last=cached=null;
       canvas.hidden=true;
       sync();
       if(!data)return;

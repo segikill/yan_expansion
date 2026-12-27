@@ -25,40 +25,74 @@
       const x=p.x+Math.round((b[0]+b[2])*.5-p.x);
       return +(x>=b[0]&&x<=b[2]);
     }
-    let sorted;
+    for(const snap of session.snapshots)addZone(snap);
+    let scale, stride;
+    const grid=new Map();
+    function cell(p) {
+      return Math.floor(p.y*scale)*stride+Math.floor(p.x*scale);
+    }
     function put(row) {
       if(row?.source!=="yandex"||!row.org_id)return;
       const id=String(row.org_id), old=points.get(id);
       if(!old && !row.snapshot_ids?.some?.(s=>ids.has(s)))return;
       const lat=Number(row.lat), lon=Number(row.lon);
-      if(!String(row.lat??"").trim()||!String(row.lon??"").trim()||
-         !(Math.abs(lat)<90 && Math.abs(lon)<=180) || (!lat&&!lon))return;
+      if(!(Math.abs(lat)<90 && Math.abs(lon)<=180) || (!lat&&!lon) ||
+         (!lat && !String(row.lat??"").trim()) || (!lon && !String(row.lon??"").trim()))return;
       if(old?.lat===lat && old.lon===lon)return;
-      const p={...project(lon,lat),lat,lon};
+      const p=project(lon,lat);
+      p.lat=lat;
+      p.lon=lon;
+      if(old) {
+        const previous=cell(old), bucket=grid.get(previous);
+        // Swap with the last point so a move never shifts the rest of the bucket.
+        const last=bucket.pop();
+        if(last!==old) {
+          bucket[old.slot]=last;
+          last.slot=old.slot;
+        }
+        if(!bucket.length)grid.delete(previous);
+      }
       points.set(id,p);
-      sorted=null;
+      const slot=cell(p);
+      let bucket=grid.get(slot);
+      if(!bucket) {
+        bucket=[];
+        grid.set(slot,bucket);
+      }
+      p.slot=bucket.length;
+      bucket.push(p);
+      if(!counts.size)return;
       for(const [key,n] of counts) {
         const bounds=zones.get(key);
         const delta=inside(p,bounds)-inside(old,bounds);
         if(delta)counts.set(key,n+delta);
       }
     }
-    for(const snap of session.snapshots)addZone(snap);
-    if(ids.size)for(const obj of Object.values(session.objects)) put(obj);
+    function prepare() {
+      if(scale)return;
+      // The session may start empty. Pick the resolution on the first visible
+      // label, after the search has some zones, not when the panel opens.
+      const widths=Array.from(zones.values(),b=>b[2]-b[0]).sort((a,b)=>a-b);
+      scale=Math.min(2**24,Math.ceil(6/widths[widths.length>>1]));
+      stride=scale+1;
+      if(ids.size)for(const key in session.objects)put(session.objects[key]);
+    }
     function count(key,b) {
       if(counts.has(key))return counts.get(key);
-      // A single new zone needs one linear pass. Sort only on a cold load.
+      prepare();
+      const west=Math.floor(b[0]*scale),east=Math.floor(b[2]*scale);
+      const north=Math.floor(b[1]*scale),south=Math.floor(b[3]*scale);
       let n=0;
-      if(!sorted && counts.size===0 && zones.size>8)
-        sorted=Array.from(points.values()).sort((a,b)=>a.x-b.x);
-      if(sorted && b[0]>0 && b[2]<1) {
-        let lo=0, hi=sorted.length;
-        while(lo<hi){
-          const mid=(lo+hi)>>>1;
-          if(sorted[mid].x<b[0])lo=mid+1; else hi=mid;
+      // Use wrapped longitude for date-line crossings. Avoid iterating a vast
+      // empty rectangle when the session spans several zoom levels.
+      if(b[0]>0 && b[2]<1 && b[1]>=0 && b[3]<=1 && (east-west+1)*(south-north+1)<=4096) {
+        for(let y=north;y<=south;y++)for(let x=west;x<=east;x++){
+          const bucket=grid.get(y*stride+x);
+          if(!bucket)continue;
+          if(x>west && x<east && y>north && y<south) n+=bucket.length;
+          else for(const p of bucket)
+            if(p.x>=b[0] && p.x<=b[2] && p.y>=b[1] && p.y<=b[3])n++;
         }
-        for(let i=lo;i<sorted.length && sorted[i].x<=b[2];i++)
-          if(sorted[i].y>=b[1] && sorted[i].y<=b[3])n++;
       } else {
         for(const p of points.values())n+=inside(p,b);
       }
@@ -68,8 +102,8 @@
     function update(batch) {
       if(batch.snapshot) {
         addZone(batch.snapshot);
-        for(const row of batch.rows)put(session.objects[row.object_key]);
-      } else if(batch.objectKey)put(session.objects[batch.objectKey]);
+        if(scale)for(const row of batch.rows)put(session.objects[row.object_key]);
+      } else if(scale && batch.objectKey)put(session.objects[batch.objectKey]);
     }
     return {zones,count,update};
   }
@@ -80,17 +114,16 @@
     const minX = Math.max(0,left), maxX = Math.min(r.width,right);
     const minY = Math.max(0,top), maxY = Math.min(r.height,bottom);
     // Keep the label on a real edge, even if the top edge has left the viewport.
-    const positions = [];
     for (const y of [top,bottom]) {
       if (y < -0.01 || y > r.height+0.01) continue;
       for (const f of [.5,.25,.75,.1,.9])
-        positions.push([minX+(maxX-minX)*f,y]);
+        if(place(minX+(maxX-minX)*f,y))return;
     }
     for (const x of [left,right]) {
       if (x < -0.01 || x > r.width+0.01) continue;
-      for (const f of [.5,.25,.75]) positions.push([x,minY+(maxY-minY)*f]);
+      for (const f of [.5,.25,.75]) if(place(x,minY+(maxY-minY)*f))return;
     }
-    for (const [cx,cy] of positions) {
+    function place(cx,cy) {
       const x = Math.round(Math.max(0,Math.min(cx-w/2,r.width-w)));
       const y = Math.round(Math.max(0,Math.min(cy-h/2,r.height-h)));
       const band = Math.floor(y/(h+3));
@@ -101,11 +134,11 @@
           break;
         }
       }
-      if (overlap) continue;
+      if (overlap) return false;
       if (!used.has(band)) used.set(band,[]);
       used.get(band).push({x,y,w});
       labels.push({x,y,w,h,text});
-      return;
+      return true;
     }
   }
 
@@ -181,7 +214,7 @@
       if (!motion) paint(view());
     }
     function paint(v) {
-      drawBoundary?.(v);
+      drawBoundary?.(v, !!motion);
       const hide = !enabled || !v;
       if (layer.hidden !== hide) layer.hidden = hide;
       if (layer.hidden) { raster=null;painted=null;return; }
@@ -352,7 +385,8 @@
       const {r}=base;
       const u=a && point(a.node), v=b && point(b.node);
       let dx=m.panX,dy=m.panY, factor=m.factor;
-      const zoom=m.target!==1 || m.zoom;
+      // A reverse wheel step can restore the target before the drawn scale catches up.
+      const zoom=m.target!==1 || m.zoom || factor!==1;
       if (u && v && distance>=40) {
         const ratio=Math.hypot(u.x-v.x,u.y-v.y)/distance;
         if (ratio>0 && zoom && Math.abs(ratio-1)*distance>1.5) m.zoom=true;
