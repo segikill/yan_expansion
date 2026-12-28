@@ -184,7 +184,7 @@ if (typeof importScripts === "function") importScripts("session_log.js", "enrich
   }
 
   function publicState(job, resultCount, baseCount, savedCounts) {
-    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.17.0" };
+    return { job, result_count: resultCount, base_count: baseCount.total, base_counts: baseCount, saved_counts: savedCounts, controller_version: api.runtime.getManifest?.().version || "1.17.1" };
   }
 
   async function getState() {

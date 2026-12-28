@@ -101,124 +101,41 @@ function parsePlaceFromCard(card, index) {
     (link.getAttribute("aria-label") || "").trim() ||
     (card.querySelector('div[role="heading"], span[role="heading"]')?.textContent || "").trim();
 
-  // будем заполнять по шагам
-  let rating = "";
-  let reviews = "";
-  let categories_all = "";
-  let address = "";
-
-  // ===== блок с метаданными карточки =====
-  // div.UaQhfb.fontBodyMedium
-  const meta = card.querySelector("div.UaQhfb.fontBodyMedium");
-
-  if (meta) {
-    // ---------- строка с рейтингом и отзывами (div:nth-child(3)) ----------
-    const row3 = meta.querySelector(":scope > div:nth-child(3)");
-    if (row3) {
-      // Рейтинг: span.MW4etd (твоя разметка) + fallback’и
-      const ratingEl =
-        row3.querySelector("span.MW4etd") ||
-        row3.querySelector('span[aria-label*="из 5"]') ||
-        row3.querySelector('span[aria-label*="of 5"]') ||
-        row3.querySelector('span[aria-label*="out of 5"]');
-
-      if (ratingEl) {
-        const src = (
-          ratingEl.getAttribute("aria-label") ||
-          ratingEl.textContent ||
-          ""
-        ).trim();
-        const m = src.match(/([\d.,]+)/);
-        if (m) {
-          rating = m[1].replace(",", "."); // приведём к "4.6"
-        }
-      }
-
-      // Отзывы: span.UY7F9 (твоя разметка) + fallback’и
-      const reviewsEl =
-        row3.querySelector("span.UY7F9") ||
-        row3.querySelector('span[aria-label*="отзыв"]') ||
-        row3.querySelector('span[aria-label*="оценк"]') ||
-        row3.querySelector('span[aria-label*="review"]');
-
-      if (reviewsEl) {
-        const src = (
-          reviewsEl.getAttribute("aria-label") ||
-          reviewsEl.textContent ||
-          ""
-        ).trim();
-        const m = src.match(/([\d\s]+)/);
-        if (m) {
-          const num = m[1].replace(/[^\d]/g, "");
-          if (num) reviews = num; // только число, без "отзывов"
-        }
-      }
-    }
-
-    // ---------- строка с категорией и адресом (div:nth-child(4)) ----------
-    //   категория: div:nth-child(4) > div:nth-child(1) > span:nth-child(1)
-    //   адрес:     div:nth-child(4) > div:nth-child(1) > span:nth-child(2) > span:nth-child(2)
-    const row4 = meta.querySelector(":scope > div:nth-child(4)");
-    if (row4) {
-      // категория
-      const catSpan =
-        row4.querySelector("div:nth-child(1) > span:nth-child(1) span") ||
-        row4.querySelector("div:nth-child(1) > span:nth-child(1)");
-      if (catSpan) {
-        categories_all = catSpan.textContent.trim();
-      }
-
-      // адрес
-      const addrSpan =
-        row4.querySelector("div:nth-child(1) > span:nth-child(2) span:nth-child(2)") ||
-        row4.querySelector("div:nth-child(1) > span:nth-child(2)");
-      if (addrSpan) {
-        address = addrSpan.textContent.trim();
-      }
-    }
+  const meta = card.querySelector(".UaQhfb") || card;
+  const stars = meta.querySelector('[role="img"][aria-label*="звезд"], [aria-label*="звёзд"], [aria-label*="star" i], [aria-label*="из 5"], [aria-label*="of 5"]');
+  const label = stars?.getAttribute("aria-label") || "";
+  let score = label.match(/^\s*([1-5](?:[.,]\d)?)(?=\s|-|$)/)?.[1]
+    || meta.querySelector(".MW4etd")?.textContent.trim();
+  let count = label.match(/(?:отзывов|оценок|reviews?)\s*:\s*(\d+(?:[\s,.]\d{3})*)/i)?.[1]
+    || label.match(/(\d+(?:[\s,.]\d{3})*)\s*(?:отзыв|оценк|reviews?)/i)?.[1]
+    || meta.querySelector(".UY7F9")?.textContent.trim().match(/^\(?(\d+(?:[\s,.]\d{3})*)\)?$/)?.[1];
+  if (!score || !count) {
+    const visible = (meta.innerText || meta.textContent || "").replaceAll(title, "").trim();
+    const pair = visible.match(/(?:^|\s)([1-5](?:[.,]\d)?)\s*\((\d+(?:[\s,.]\d{3})*)\)/);
+    score ||= pair?.[1];
+    count ||= pair?.[2] || visible.match(/(\d+(?:[\s,.]\d{3})*)\s*(?:отзыв|оценк|reviews?)/i)?.[1];
   }
+  const rating = /^(?:[1-4](?:[.,]\d)?|5(?:[.,]0)?)$/.test(score) ? score.replace(",", ".") : "";
+  const reviews = count?.replace(/\D/g, "") || "";
 
-  // ===== fallback'и, если что-то не нашлось =====
-  // адрес: если всё равно пусто — берём первую длинную строку с запятой
-  if (!address) {
-    const textBlocks = Array.from(card.querySelectorAll("div, span"));
-    for (const el of textBlocks) {
-      const t = (el.textContent || "").trim();
-      if (!t) continue;
-      if (t === title) continue;
-      if (/отзыв|review|рейтин|звезд|звёзд|закрыто|откроется/i.test(t)) continue;
-      if (t.length >= 8 && /,/.test(t)) {
-        address = t;
-        break;
-      }
-    }
+  // A metadata row can also contain accessibility icons, opening hours and prices.
+  const info = Array.from(meta.querySelectorAll(".W4Efsd")).find(row =>
+    row.querySelector(":scope > span:first-child > span") &&
+    !row.querySelector(".MW4etd, .UY7F9, [role=img][aria-label*='отзывов:']") &&
+    !/^(?:открыт|закрыт|круглосуточно|opens?|closed|no reviews|нет отзывов)/i.test(row.textContent.trim()));
+  const clean = value => (value || "").replace(/[\uE000-\uF8FF]/g, "").trim();
+  const parts = Array.from(info?.children || [], el => clean(el.textContent).replace(/^·\s*/, "")).filter(Boolean);
+  if (!parts.length) {
+    const lines = (meta.innerText || "").split("\n").map(clean);
+    const i = lines.findIndex(line => /^[1-5](?:[.,]\d)?\s*\([\d\s,.]+\)/.test(line));
+    const line = lines[i + 1] || "";
+    if (i >= 0 && line.includes("·") && !/^(?:открыт|закрыт|opens?|closed|["«])/i.test(line))
+      parts.push(...line.split("·").map(clean).filter(Boolean));
   }
-
-  // категория: если пусто — короткая строка без цифр
-  if (!categories_all) {
-    const textBlocks = Array.from(card.querySelectorAll("div, span"));
-    for (const el of textBlocks) {
-      const t = (el.textContent || "").trim();
-      if (!t) continue;
-      if (t === title) continue;
-      if (/отзыв|review|рейтин|закрыто|откроется/i.test(t)) continue;
-      if (/[0-9]/.test(t)) continue;
-      if (t.length >= 3 && t.length <= 40) {
-        categories_all = t;
-        break;
-      }
-    }
-  }
-
-  // если отзывы всё ещё пустые — текстовый fallback
-  if (!reviews) {
-    const around = (card.textContent || "").slice(0, 600);
-    const m2 = around.match(/([\d\s]+)\s*(отзыв|отзыва|отзывов|review|reviews)/i);
-    if (m2) {
-      const num = m2[1].replace(/[^\d]/g, "");
-      if (num) reviews = num;
-    }
-  }
+  const category = parts.shift() || "";
+  const categories_all = /^\d\s*(?:зв[её]зд|stars?)|(?:край|область)$/i.test(category) ? "" : category;
+  const address = clean(meta.querySelector('[itemprop="streetAddress"]')?.textContent)
+    || parts.find(text => !/^(?:открыт|закрыт|круглосуточно|opens?|closed)|[₽$€£]|(?:^|\s)\d+([.,]\d+)?\s*(км|м|km|mi)$/i.test(text)) || "";
 
   // ===== координаты из URL =====
   let lat = "";

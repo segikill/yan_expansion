@@ -421,7 +421,7 @@
     if (data?.fields?.amenities?.length) return data.fields.amenities;
     if ((detail.source || base.source) !== "yandex") return [];
     const categories = exportCategories(base, detail).join(" ");
-    if (data?.adapter_id !== "hotel" && !/отел|гостиниц|гостев(?:ой|ые) дом|хостел|мотел|hotel/i.test(categories)) return [];
+    if (data?.adapter_id !== "hotel" && !data?.fields?.hotel_type && !data?.fields?.room_count && !/отел|гостиниц|гостев(?:ой|ые) дом|хостел|мотел|hotel/i.test(categories)) return [];
 
     const amenityName = /wi[- ]?fi|интернет|парков|кондиционер|бассейн|саун|баня|завтрак|питан|трансфер|прачечн|лифт|спа|spa|фитнес|тренажёр|кухня|пляж|детская площадка|с животными|уборка|холодильник|терраса|мангальн/i;
     const amenities = Object.entries(data?.raw_attributes || {})
@@ -555,7 +555,12 @@
       const task = byRow.get(r);
       const link = sheet[cellAddress(r, linkColumn)];
       const detail = task ? results[task.object_key] || task : {};
-      const row = task ? detailRow({ source: task.source }, detail) : {};
+      const original = name => sheet[cellAddress(r, columns.get(name))]?.v;
+      const base = { source: task?.source || original("Источник"), categories_all: original("categories_all"), title: original("Название") };
+      const stored = original("Все особенности");
+      const useStored = typeof stored === "string" && (base.source === "yandex" && stored.includes(": ")
+        || base.source === "2gis" && /(?:^|\|\s*)hotel_\w+: /.test(stored));
+      const row = task || useStored ? detailRow(base, detail, useStored ? stored : "") : {};
       if (task?.source === "travel") {
         const params = new URL(task.url).searchParams;
         Object.assign(row, travelOfferFields({}, { ...detail, travel_offer: {
@@ -587,8 +592,29 @@
     }
   }
 
-  function detailRow(base, detail) {
+  function detailRow(base, detail, stored = "") {
+    const source = detail.source || base.source;
+    const gisHotel = source === "2gis" && (detail.category_data?.adapter_id === "hotel" || !!stored);
+    if ((source === "yandex" || gisHotel) && (stored || detail.category_data?.raw_attributes)) {
+      const attributes = Object.create(null);
+      for (const part of stored.split(/\s+\|\s+(?=[^|:]{1,160}:\s)/)) {
+        const colon = part.indexOf(": ");
+        if (colon > 0) attributes[part.slice(0, colon).trim()] = part.slice(colon + 2).trim();
+      }
+      Object.assign(attributes, detail.category_data?.raw_attributes);
+      const data = gisHotel ? {
+        ...detail.category_data, raw_attributes: attributes,
+        fields: Maps2gisDetailParser.hotelProfile(attributes, detail.category_data?.fields)
+      } : MapsDetailParser.applyCategoryAdapter({
+        attributes, title: detail.title || base.title,
+        categories: [...categoryList(base.categories_all), ...exportCategories(base, detail)]
+      }, detail.category_data?.fields);
+      detail = { ...detail, category_data: data };
+    }
     const fields = detail.category_data?.fields || {};
+    const raw = detail.category_data?.raw_attributes;
+    const features = gisHotel && raw ? [...new Set(Object.entries(raw).map(([key, value]) =>
+      /^[a-z0-9_]+$/i.test(key) ? value : key + ": " + value))].join(" | ") : readableAttributes(raw);
     const categories = exportCategories(base, detail);
     const coordinates = validCoordinatePair(detail.lat, detail.lon) || validCoordinatePair(base.lat, base.lon);
     return {
@@ -622,6 +648,7 @@
       "Количество звёзд": fields.star_rating || "",
       "Тип гостиницы": fields.hotel_type || "",
       "Количество номеров": fields.room_count || base.room_count || "",
+      "Количество мест размещения": fields.hotel_capacity ?? "",
       "Типы номеров": fields.room_types || [],
       "Цена номера": fields.room_price || "",
       "Время заезда": fields.checkin_time || "",
@@ -639,7 +666,7 @@
       "Парковка — доступ": fields.access || "",
       "Парковка — уровень": fields.level || "",
       "Парковка — покрытие": fields.paving || "",
-      "Все особенности": detail.feature_state === "empty" ? "--" : detail.status === "partial" ? "" : readableAttributes(detail.category_data?.raw_attributes),
+      "Все особенности": detail.feature_state === "empty" ? "--" : detail.status === "partial" ? "" : features,
       "Статус досбора": detail.status === "success" && detail.last_attempt_status
         ? "Детали сохранены · повтор не удался"
         : STATUS_LABELS[detail.status] || detail.status || "не обработано",
@@ -670,7 +697,7 @@
         "Источник", "ID объекта", "Название", "categories_all", "category_first", "Адрес", "Телефоны", "Сайты", "Рейтинг", "Количество отзывов",
         "Количество фотографий", "Широта", "Долгота", "URL", "opening_hours", "working_status", "close_time",
         "Описание", "Социальные сети", "Средний счёт", "Ценовой уровень", "Кухня", "Тип заведения", "Посадочных мест", "Меню", "Услуги заведения", "Способы оплаты",
-        "Количество звёзд", "Тип гостиницы", "Количество номеров", "Типы номеров", "Цена номера", "Время заезда",
+        "Количество звёзд", "Тип гостиницы", "Количество номеров", "Количество мест размещения", "Типы номеров", "Цена номера", "Время заезда",
         "Год постройки", "Время выезда", "Удобства отеля", "Номер в реестре", "Ссылка на реестр", "Парковка — характеристики", "Парковка — платная", "Парковка — охраняемая",
         "Парковка — открытая", "Парковка — уличная", "Парковка — вместимость", "Парковка — доступ", "Парковка — уровень", "Парковка — покрытие", "Все особенности", "Статус досбора", "Ошибка досбора"
       ];

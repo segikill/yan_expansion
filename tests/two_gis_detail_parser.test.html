@@ -37,7 +37,24 @@
         id: "70030076643273394", name: "Парковка", is_paid: false, capacity: 7, access: "Общедоступная", paving_type: "Асфальт",
         schedule: Object.fromEntries(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => [day, { working_hours: [{ from: "00:00", to: "24:00" }] }]))
       });
+      const lodging = (attributes, text = "") => parser.parseDocument(
+        makeDoc("Номинант 2026\nНомера от 2300 ₽\nЦена от 999 ₽\n5 звёзд\n" + text),
+        "https://2gis.ru/example/firm/123456789012/tab/info", {
+          name: "Гостиница", attribute_groups: [{name:"Пожить", attributes}]
+        }).category_data.fields;
+      const stay = lodging([
+        {tag:"hotel_rooms_count", name:"121 номер"}, {tag:"hotel_class_3", name:"3 звезды"},
+        {tag:"hotel_prozhot", name:"Цена от 3100 ₽"}, {tag:"hotel_details_safe", name:"Сейф"}
+      ]);
+      const beds = lodging([{tag:"hotel_capacity", name:"До 67 мест"}, {tag:"hotel_class_without_stars", name:"Без звёзд"}]);
       const checks = {
+        structured: stay.room_count === "121" && stay.star_rating === "3" && stay.room_price === "от 3100 ₽",
+        clean: stay.amenities.join() === "Сейф",
+        capacity: beds.hotel_capacity === 67 && !beds.room_count && beds.star_rating === "Без звёзд",
+        unrelated_capacity: !lodging([{tag:"food_service_capacity",name:"До 80 мест"}]).hotel_capacity,
+        rooms_only: !stay.hotel_capacity,
+        fallback: lodging([], "47 номеров").room_count === "47" && !lodging([], "Номер: С12345678").room_count,
+        preserved: lodging([{tag:"hotel_rooms_count",name:"2026 номеров"}]).room_count === "2026",
         common_structured_fields: food.rating === "4,7" && food.reviews === "610" && food.address.includes("Иннокентия") && food.opening_hours[0].includes("Понедельник"),
         food_adapter: food.category_data.adapter_id === "food" && food.category_data.fields.average_bill === "1200 ₽" && food.category_data.fields.seats === "80" && food.category_data.fields.cuisine.includes("Китайская кухня") && food.category_data.fields.menu.includes("Супы"),
         hotel_adapter: hotel.category_data.adapter_id === "hotel" && hotel.category_data.fields.star_rating === "3" && hotel.category_data.fields.room_count === "113" && hotel.category_data.fields.room_price === "от 3100 ₽" && hotel.category_data.fields.registry_number === "С282024016290" && hotel.category_data.fields.registry_url === registry,

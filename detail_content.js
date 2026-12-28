@@ -134,13 +134,10 @@
     merged.categories = Array.from(new Set([...(overview.categories || []), ...(features.categories || [])]));
     merged.categories_all = merged.categories;
     merged.category_first = merged.categories[0] || "";
-    merged.category_data = {
-      ...(features.category_data || overview.category_data || {}),
-      raw_attributes: {
-        ...(overview.category_data?.raw_attributes || {}),
-        ...(features.category_data?.raw_attributes || {})
-      }
-    };
+    merged.category_data = parser.applyCategoryAdapter({
+      title: merged.title, categories: merged.categories,
+      attributes: { ...overview.category_data?.raw_attributes, ...features.category_data?.raw_attributes }
+    }, { ...overview.category_data?.fields, ...features.category_data?.fields });
     return merged;
   }
 

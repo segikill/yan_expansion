@@ -283,13 +283,18 @@
       id: "food",
       matches(context) {
         const haystack = `${context.title} ${context.categories.join(" ")} ${context.schemaTypes.join(" ")}`;
-        return /\u0440\u0435\u0441\u0442\u043e\u0440\u0430\u043d|\u043a\u0430\u0444\u0435|\u0431\u0430\u0440|\u0441\u0442\u043e\u043b\u043e\u0432|\u043a\u043e\u0444\u0435\u0439\u043d|\u043f\u0438\u0446\u0446\u0435\u0440|restaurant|foodestablishment/i.test(haystack);
+        return /(?:^|[^\p{L}])(?:ресторан|кафе|бар(?:$|[^\p{L}])|столов|кофейн|пиццер|закусоч|пекарн|бургерн|быстрое питание|доставка еды|фастфуд|restaurant|foodestablishment)/iu.test(haystack)
+          || Object.keys(context.attributes).some(key => /^(средний сч[её]т|кухня|тип заведения|особенности заведения|специальное меню|меню|еда навынос|кофе с собой|доставка еды|посадочных мест|вместимость зала)$/i.test(key));
       },
       parse(context) {
         return {
+          seats: valueByAttribute(context.attributes, [/^(?:количество (?:посадочных )?мест|посадочных мест|вместимость зала)$/i]),
+          menu: [...splitValues(valueByAttribute(context.attributes, [/^меню$/i])),
+            ...namedFeatures(context.attributes, /^(специальное меню|детское меню)$/i)],
+          services: unique([...splitValues(valueByAttribute(context.attributes, [/^особенности заведения$/i])),
+            ...namedFeatures(context.attributes, /^(доставка еды|еда навынос|кофе с собой|летняя веранда|завтрак|предзаказ онлайн|бронирование столиков)$/i)]),
           average_bill: valueByAttribute(context.attributes, [/\u0441\u0440\u0435\u0434\u043d(?:\u0438\u0439|\u0435\u0433\u043e)\s+\u0441\u0447[\u0451\u0435]\u0442/i]),
-          price_level: valueByAttribute(context.attributes, [/^\u0446\u0435\u043d\u044b$/i, /\u0446\u0435\u043d\u043e\u0432\u043e\u0439\s+\u0443\u0440\u043e\u0432\u0435\u043d\u044c/i]),
-          cuisine: splitValues(valueByAttribute(context.attributes, [/\u043a\u0443\u0445\u043d\u044f/i])),
+          cuisine: splitValues(valueByAttribute(context.attributes, [/^кухня$/i])),
           venue_types: splitValues(valueByAttribute(context.attributes, [/\u0442\u0438\u043f\s+\u0437\u0430\u0432\u0435\u0434\u0435\u043d\u0438\u044f/i]))
         };
       }
@@ -331,12 +336,14 @@
       id: "parking",
       matches(context) {
         const haystack = `${context.title} ${context.categories.join(" ")} ${context.schemaTypes.join(" ")}`;
-        return /\u043f\u0430\u0440\u043a\u043e\u0432|carpark|parking/i.test(haystack);
+        return /парков|carpark|parking/i.test(haystack)
+          || /(?:не)?охраняемая|уличная/i.test(valueByAttribute(context.attributes, [/^парковка$/i]));
       },
       parse(context) {
         const parkingRaw = valueByAttribute(context.attributes, [/^\u043f\u0430\u0440\u043a\u043e\u0432\u043a\u0430$/i, /\u0442\u0438\u043f\s+\u043f\u0430\u0440\u043a\u043e\u0432\u043a\u0438/i]);
         const features = splitValues(parkingRaw);
         return {
+          capacity: valueByAttribute(context.attributes, [/^(количество (парковочных )?мест|вместимость парковки)$/i]),
           parking_features: features,
           paid: featureFlag(features, /\u043f\u043b\u0430\u0442\u043d/i, /\u0431\u0435\u0441\u043f\u043b\u0430\u0442\u043d/i),
           guarded: featureFlag(features, /^\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u043c/i, /\u043d\u0435\u043e\u0445\u0440\u0430\u043d/i),
@@ -347,14 +354,28 @@
     }
   ];
 
-  function applyCategoryAdapter(context) {
-    const adapter = CATEGORY_ADAPTERS.find((candidate) => candidate.matches(context));
-    if (!adapter) return { adapter_id: "common", fields: {}, raw_attributes: context.attributes };
-    return {
-      adapter_id: adapter.id,
-      fields: adapter.parse(context),
-      raw_attributes: context.attributes
-    };
+  function namedFeatures(attributes, pattern) {
+    return Object.entries(attributes).filter(([key, value]) => pattern.test(key) && value && !/^нет$/i.test(value))
+      .map(([key, value]) => /^да$/i.test(value) ? key : key + ": " + value);
+  }
+
+  function applyCategoryAdapter({ title = "", categories = [], attributes = {}, schema = {}, schemaTypes = [] }, saved = {}) {
+    const context = { title, categories, attributes, schema, schemaTypes };
+    const fields = { ...saved };
+    let adapter_id = "common";
+    for (const adapter of CATEGORY_ADAPTERS) {
+      if (!adapter.matches(context)) continue;
+      if (adapter_id === "common") adapter_id = adapter.id;
+      for (const [key, value] of Object.entries(adapter.parse(context))) {
+        if (value === false || String(value ?? "").trim()) fields[key] = value;
+      }
+    }
+    const price = valueByAttribute(attributes, [/^цены$/i, /^ценовой уровень$/i]);
+    if (price) fields.price_level = price;
+    const payment = splitValues(valueByAttribute(attributes, [/^способ(?:ы)? оплаты$/i]));
+    if (!payment.length && /^да$/i.test(valueByAttribute(attributes, [/^оплата картой$/i]))) payment.push("Оплата картой");
+    if (payment.length) fields.payment_methods = payment;
+    return { adapter_id, fields, raw_attributes: attributes };
   }
 
   function parseRating(doc, schema) {
@@ -434,6 +455,7 @@
   global.MapsDetailParser = Object.freeze({
     PARSER_VERSION,
     CATEGORY_ADAPTERS,
+    applyCategoryAdapter,
     orgIdFromUrl,
     parseDocument,
     parseAttributePairs

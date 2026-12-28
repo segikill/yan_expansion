@@ -173,23 +173,46 @@
     };
   }
 
-  function hotelFields(groups, body, doc, item) {
+  function hotelProfile(raw, saved = {}) {
+    const tags = Object.keys(raw);
+    const stars = tags.find(key => /^hotel_class_(?:[1-5]|without_stars)$/.test(key));
+    const rooms = clean(raw.hotel_rooms_count).match(/^(\d+)(?: номер(?:ов|а)?)?$/i)?.[1];
+    const capacity = clean(raw.hotel_capacity).match(/^(?:до )?(\d+(?: \d{3})*)(?: *(?:мест(?:о|а)?|человек))?$/i)?.[1];
+    const price = clean(raw.hotel_prozhot).replace(/^(?:цена|стоимость)\s*:?\s*/i, "");
+    const amenities = unique([
+      ...(saved.amenities || []),
+      ...tags.filter(key => /^(?:hotel_|additionally_services_|infrastructure_baby_strollers_)/i.test(key)
+        && !/^hotel_(?:class_|prozhot$|rooms?_count$|capacity$|rooms?_type)/i.test(key)).map(key => raw[key])
+    ]).filter(value => !/^(?:цена|стоимость|от \d|[1-5] зв[её]зд|без зв[её]зд|\d+ номер(?:ов|а)?$|(?:до )?\d+ мест|номер:|ссылка на реестр|номинант|премия|лучшая гостиница)|₽|https?:\/\//i.test(value));
+    return {
+      ...saved,
+      hotel_capacity: capacity ? Number(capacity.replace(/ /g, "")) : saved.hotel_capacity ?? "",
+      room_count: rooms || saved.room_count || "",
+      room_price: price || saved.room_price || "",
+      star_rating: stars === "hotel_class_without_stars" ? "Без звёзд" : stars?.slice(-1) || saved.star_rating || "",
+      amenities
+    };
+  }
+
+  function hotelFields(groups, body, doc, item, raw) {
     const registryUrls = unique([
       ...linksFromDocument(doc, /tourism\.fsa\.gov\.ru/i),
       ...findUrls(item).filter((url) => /tourism\.fsa\.gov\.ru/i.test(url))
     ]);
-    return {
-      star_rating: body.match(/(\d+)\s*зв[её]зд/i)?.[1] || firstNumber(allAttributeValues(groups, /star|зв[её]зд/i)[0]),
+    return hotelProfile(raw, {
+      star_rating: body.match(/^([1-5])[ \t]*зв[её]зд(?:ы|а)?$/im)?.[1] || firstNumber(allAttributeValues(groups, /star|зв[её]зд/i)[0]),
       hotel_type: clean(item?.name_ex?.extension || item?.org?.extension),
-      room_price: clean(body.match(/(?:цена|стоимость)[^\n]{0,60}?((?:от\s+)?[\d\s]+(?:[–—-][\d\s]+)?\s*₽)/i)?.[1] || ""),
-      room_count: firstNumber(body.match(/(\d+)\s+номер(?:ов|а)?/i)?.[1] || allAttributeValues(groups, /room.*count|количество.*номер|номерной фонд/i)[0]),
+      room_price: clean(body.match(/^(?:цена|стоимость) *(?:номера *)?:? *((?:от +)?\d[\d ]*(?:[–—-][\d ]+)? *₽)/im)?.[1] || ""),
+      // Never match a year on one line followed by a "Номера" heading on the next.
+      room_count: firstNumber(allAttributeValues(groups, /rooms?_count|количество.*номер|номерной фонд/i)[0])
+        || body.match(/^(?:.*[·•] *)?(\d+) +номер(?:ов|а)?(?: *[·•]|$)/im)?.[1] || "",
       room_types: allAttributeValues(groups, /room.*type|тип.*номер|категори.*номер/i),
-      amenities: unique([...groupValues(groups, /гостиниц|отел|дополнительно|удобств|инфраструктур/i), ...allAttributeValues(groups, /hotel|amenit|wifi|parking|breakfast/i)]),
+      amenities: groupValues(groups, /пожить|гостиниц|отел|дополнительно|удобств|инфраструктур/i),
       registry_number: clean(body.match(/(?:регистрац\w*\s+в\s+реестре[\s\S]{0,100}?)?номер\s*:\s*([A-ZА-ЯЁ]\d{6,})/i)?.[1] || ""),
       registry_url: registryUrls[0] || "",
       checkin_time: clean(body.match(/(?:заезд|время\s+заезда)\s*(?:с|:)??\s*(\d{1,2}:\d{2})/i)?.[1] || ""),
       checkout_time: clean(body.match(/(?:выезд|время\s+выезда)\s*(?:до|:)??\s*(\d{1,2}:\d{2})/i)?.[1] || "")
-    };
+    });
   }
 
   function parkingFields(groups, body, lines, item) {
@@ -245,9 +268,9 @@
     if (/парков/i.test(`${categories.join(" ")} ${title}`) || /\/geo\//i.test(pageUrl)) {
       adapterId = "parking";
       fields = parkingFields(groups, body, lines, item || {});
-    } else if (/отел|гостиниц|хостел|апарт-отел/i.test(`${categories.join(" ")} ${title}`)) {
+    } else if (raw.hotel_rooms_count || raw.hotel_capacity || raw.hotel_prozhot || groups.some(g => /^пожить$/i.test(g.name)) || /отел|гостиниц|хостел|апарт-отел/i.test(`${categories.join(" ")} ${title}`)) {
       adapterId = "hotel";
-      fields = hotelFields(groups, body, doc, item || {});
+      fields = hotelFields(groups, body, doc, item || {}, raw);
     } else if (/ресторан|кафе|бар|столов|кофейн|доставка еды/i.test(categoryText)) {
       adapterId = "food";
       fields = foodFields(groups, body);
@@ -282,5 +305,5 @@
     };
   }
 
-  global.Maps2gisDetailParser = Object.freeze({ PARSER_VERSION, orgIdFromUrl, parseDocument, normalizeAttributeGroups });
+  global.Maps2gisDetailParser = Object.freeze({ PARSER_VERSION, orgIdFromUrl, parseDocument, normalizeAttributeGroups, hotelProfile });
 })(globalThis);
